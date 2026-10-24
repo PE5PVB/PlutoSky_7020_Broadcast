@@ -306,6 +306,18 @@ skypluto`, at most 48 kB) → `OK <n> programme rules stored; EPG <state>` or `E
 Switching to DAB: `E 0` → `F <channel>` → the encoder's I2S to 48 kHz stereo → `M DAB` → `E 1`. Back: `E 0` → `M FM` → I2S to
 MPX 192 kHz → `F <FM frequency>` → `E 1`. After a restart of the Pluto (see `up`), send `M` with the rest. The D settings are stored on the Pluto (the layout): send them only when they are changed in the encoder's menu, not at a resync, or they undo what was set in the web interface.
 
+### 4c. DRM+ (bitstream B1D00027 and later)
+
+`M DRM` selects DRM+ (robustness mode E, 100 kHz channel, ETSI ES 201 980) next to `M FM` and `M DAB`. It answers `ERR nobit`
+(bitstream without the DMA path), `ERR nodab` or `ERR band` (`F` must lie in 70–174 MHz; outside the band of the mode the
+frequency falls back to FM). The same order as for DAB applies: `E 0` → `F <MHz>` → I2S to 48 kHz stereo → `M DRM` → `E 1`.
+The service ID is derived (0xE0xxxx) and the label comes from `DSV`; there are no DRM-specific commands yet (4-QAM, code
+rate 1/2, about 73 kbit/s, stereo AAC). `?DAB` answers with `m=DRM` and the program's status line (`uf`, `resync`, `lead`,
+`cpu`, `t_aac`/`t_code`/`t_ofdm` in ms per 0.4 s super frame).
+
+For console tests the encoder's lines can be muted for ten minutes by creating `/tmp/skypluto.nouart` (otherwise the encoder
+re-sends `E`/`F`/`M` within seconds when its state differs); remove the file to give control back.
+
 ## 5. What is automatic and fixed (not in the protocol)
 
 | Item | Behaviour |
