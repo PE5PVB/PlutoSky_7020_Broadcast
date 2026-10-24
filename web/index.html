@@ -649,7 +649,7 @@ function parseMux(t){
   const k=l.slice(0,i),v=l.slice(i+1);
   if(k==='svc'){
    const f=v.split(';');
-   m.svc.push({src:f[0]||'i2s',sid:f[1]||'',label:f[2]||'',br:f[3]||'96',prot:(f[4]||'3A').toUpperCase(),sls:f[5]==='1',mp2:f[6]==='mp2',pty:+(f[7]||0)});
+   m.svc.push({src:f[0]||'i2s',sid:f[1]||'',label:f[2]||'',br:f[3]||'96',prot:(f[4]||'3A').toUpperCase(),sls:f[5]==='1',mp2:f[6]==='mp2',pty:+(f[7]||0),sname:f[8]||''});
   }
   else m[k]=v;
  });
@@ -657,7 +657,7 @@ function parseMux(t){
 }
 function fmtMux(m){
  let t='eid='+m.eid+'\nlabel='+m.label+'\necc='+m.ecc+'\nlto='+m.lto+'\n';
- m.svc.forEach(s=>{t+='svc='+s.src+';'+s.sid+';'+s.label+';'+s.br+';'+s.prot+';'+(s.sls?1:0)+(s.pty>0?';'+(s.mp2?'mp2':'aac')+';'+s.pty:(s.mp2?';mp2':''))+'\n';});
+ m.svc.forEach(s=>{t+='svc='+s.src+';'+s.sid+';'+s.label+';'+s.br+';'+s.prot+';'+(s.sls?1:0)+(s.sname?';'+(s.mp2?'mp2':'aac')+';'+(s.pty||0)+';'+s.sname:s.pty>0?';'+(s.mp2?'mp2':'aac')+';'+s.pty:(s.mp2?';mp2':''))+'\n';});
  return t;
 }
 function srcKind(s){return s.startsWith('zmq:')?'zmq':s.startsWith('tone:')?'tone':'i2s';}
@@ -719,7 +719,7 @@ function renderMux(){
  if(!mux)return;
  $('db_lab').value=mux.label;$('db_eid').value=mux.eid;
  const th='style="text-align:left;font-weight:600;color:var(--tx2);font-size:12px;padding:6px 4px"',td='style="padding:6px 4px;border-top:1px solid var(--sep);vertical-align:top"';
- let h='<tr><th '+th+'>#</th><th '+th+'>Source</th><th '+th+'>SId</th><th '+th+'>Label</th><th '+th+'>kbit/s</th><th '+th+'>Prot.</th><th '+th+'>Slides</th><th '+th+'>CU</th><th '+th+'></th></tr>';
+ let h='<tr><th '+th+'>#</th><th '+th+'>Source</th><th '+th+'>SId</th><th '+th+'>Label</th><th '+th+'>Short</th><th '+th+'>kbit/s</th><th '+th+'>Prot.</th><th '+th+'>Slides</th><th '+th+'>CU</th><th '+th+'></th></tr>';
  mux.svc.forEach((s,i)=>{
   const k=srcKind(s.src);
   h+='<tr><td style="white-space:nowrap;padding:6px 4px;border-top:1px solid var(--sep);vertical-align:top"><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:'+SVCOL[i%8]+'"></span>&nbsp;'+(i+1)+'</td>'
@@ -727,13 +727,14 @@ function renderMux(){
    +(k==='i2s'?'':'<br><input data-i="'+i+'" data-k="arg" type="number" style="width:6.5em;margin-top:4px" value="'+esc(srcArg(s.src))+'" title="'+(k==='zmq'?'TCP port':'tone Hz')+'"> <small style="color:var(--tx2)">'+(k==='zmq'?'port':'Hz')+'</small>')+'</td>'
    +'<td '+td+'><input data-i="'+i+'" data-k="sid" type="text" maxlength="4" style="width:4.5em" value="'+esc(s.sid)+'"></td>'
    +'<td '+td+'><input data-i="'+i+'" data-k="label" type="text" maxlength="16" style="width:9.5em" value="'+esc(s.label)+'"></td>'
+   +'<td '+td+'><input data-i="'+i+'" data-k="sname" type="text" maxlength="8" style="width:6em" placeholder="'+esc(s.label.slice(0,8))+'" title="Short label, up to 8 characters that occur in the label in the same order (empty: the first 8 characters)" value="'+esc(s.sname||'')+'"></td>'
    +'<td '+td+'>'+(k==='zmq'?'<span title="Set by the sender (odr-audioenc -b); a change there is taken over automatically" style="white-space:nowrap">'+esc(s.br)+' <small style="color:var(--tx2)">auto</small></span>'
     :'<select data-i="'+i+'" data-k="br">'+brOpts(+s.br,s.prot,s.mp2)+'</select><br><select data-i="'+i+'" data-k="codec" style="margin-top:4px" title="DAB+ (AAC) or classic DAB (MPEG-1 Layer II); radios without DAB+ play only the latter"><option value="aac"'+(s.mp2?'':' selected')+'>DAB+ (AAC)</option><option value="mp2"'+(s.mp2?' selected':'')+'>DAB (MP2)</option></select>')+'</td>'
    +'<td '+td+'><select data-i="'+i+'" data-k="prot">'+['1A','2A','3A','4A','1B','2B','3B','4B'].map(p=>'<option'+(p===s.prot?' selected':'')+(k==='zmq'&&p[1]==='B'&&s.br%32?' disabled':'')+'>'+p+'</option>').join('')+'</select></td>'
    +'<td '+td+'><input data-i="'+i+'" data-k="sls" type="checkbox"'+(s.sls?' checked':'')+'></td>'
    +'<td '+td+' id="db_c'+i+'"></td>'
    +'<td '+td+'><button class="go alt" data-i="'+i+'" data-k="del" title="Remove this service"'+(mux.svc.length<2?' disabled':'')+'>&times;</button></td></tr>'
-   +'<tr><td></td><td colspan="8" id="db_s'+i+'" style="padding:0 4px 8px;font-size:13px">'+stCell(i)+'</td></tr>';
+   +'<tr><td></td><td colspan="9" id="db_s'+i+'" style="padding:0 4px 8px;font-size:13px">'+stCell(i)+'</td></tr>';
  });
  $('db_t').innerHTML=h;
  $('db_t').querySelectorAll('[data-k]').forEach(el=>{
@@ -757,6 +758,7 @@ function renderMux(){
    if(k==='arg')s.src=srcKind(s.src)+':'+el.value;
    else if(k==='sid')s.sid=el.value.toUpperCase();
    else if(k==='label')s.label=el.value;
+   else if(k==='sname')s.sname=el.value;
    else if(k==='sls')s.sls=el.checked;
    else if(k==='br')s.br=el.value;
    else if(k==='prot'){s.prot=el.value;if(s.prot[1]==='B'&&s.br%32){s.br=String(Math.max(32,Math.round(s.br/32)*32));}renderMux();}
@@ -772,7 +774,7 @@ function nextSid(){const used=mux.svc.map(s=>parseInt(s.sid,16));let v=0x8F01;wh
 $('db_add').onclick=()=>{
  if(!mux)return;
  if(mux.svc.length>=8){toast('At most 8 services');return;}
- mux.svc.push({src:'zmq:'+nextPort(),sid:nextSid(),label:'Service '+(mux.svc.length+1),br:'128',prot:'3A',sls:true});
+ mux.svc.push({src:'zmq:'+nextPort(),sid:nextSid(),label:'Service '+(mux.svc.length+1),sname:'',br:'128',prot:'3A',sls:true});
  renderMux();muxChanged();
 };
 $('db_lab').oninput=()=>{if(mux){mux.label=$('db_lab').value;muxChanged();}};

@@ -31,6 +31,7 @@
 // =============================================================================
 #include <ctype.h>
 #include "mux_conf.h"
+#include "dab_label.h"
 #include "epg_plan.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -2989,8 +2990,8 @@ static void handle(char *line){
     if (cmd[0] == '?'){
         // ?MUX: the layout on one line, fields separated by '|':
         //   eid=<hex>|lab=<ensemble label>|cu=<used>|n=<services>|1=<service 1>|2=...
-        // with each service as in the layout file: source;SId;label;kbit/s;protection;slideshow;codec;pty (codec aac or mp2,
-        // pty = programme type 0..31, 0 = none)
+        // with each service as in the layout file: source;SId;label;kbit/s;protection;slideshow;codec;pty;short (codec aac or
+        // mp2, pty = programme type 0..31, 0 = none, short = the short label, empty = the label's first 8 characters)
         if (!strcmp(cmd, "?MUX")){
             static const char *const pr[9] = { "", "1A", "2A", "3A", "4A", "1B", "2B", "3B", "4B" };
             static char rb[900];
@@ -3004,8 +3005,9 @@ static void handle(char *line){
                     snprintf(src, sizeof src, "tone:%d", s->tone_hz);
                 else
                     snprintf(src, sizeof src, "i2s");
-                n += snprintf(rb + n, sizeof rb - (size_t)n, "|%d=%s;%04X;%s;%d;%s;%d;%s;%d", i + 1, src, s->sid, s->label,
-                              s->kbps, pr[(s->prot >= 1 && s->prot <= 8) ? s->prot : 3], s->sls, s->mp2 ? "mp2" : "aac", s->pty);
+                n += snprintf(rb + n, sizeof rb - (size_t)n, "|%d=%s;%04X;%s;%d;%s;%d;%s;%d;%s", i + 1, src, s->sid, s->label,
+                              s->kbps, pr[(s->prot >= 1 && s->prot <= 8) ? s->prot : 3], s->sls, s->mp2 ? "mp2" : "aac", s->pty,
+                              s->sname);
             }
             snprintf(rb + n, sizeof rb - (size_t)n, "\n");
             tx_str(rb);
@@ -4199,7 +4201,10 @@ static void handle(char *line){
     // characters). They change the layout (stored): labels at once, bitrate and SId through an announced reconfiguration.
     // DCO aac|mp2: its codec, DAB+ (AAC) or DAB (MPEG-1 Layer II, 112/128/160/192 kbit/s; ERR range when the bitrate does
     // not suit it). DLS <text> (up to 128 bytes, UTF-8, further down): its dynamic label.
-    if (!strcmp(cmd, "DBR") || !strcmp(cmd, "DSV") || !strcmp(cmd, "DSI") || !strcmp(cmd, "DEN") || !strcmp(cmd, "DCO")){
+    // DSH <short label> (1..8 characters of the service label in the same order, '-' = the label's first 8 characters): its
+    // short label; send it after DSV, a new DSV label that no longer holds the short label's characters clears it.
+    if (!strcmp(cmd, "DBR") || !strcmp(cmd, "DSV") || !strcmp(cmd, "DSI") || !strcmp(cmd, "DEN") || !strcmp(cmd, "DCO") ||
+        !strcmp(cmd, "DSH")){
         mux_conf c = dmux;
         int li = mux_local(&c);
         char err[160];
@@ -4233,6 +4238,14 @@ static void handle(char *line){
                     return;
                 }
                 snprintf(c.s[li].label, sizeof c.s[li].label, "%s", arg);
+                if (dab_short_flags(c.s[li].label, c.s[li].sname) < 0)
+                    c.s[li].sname[0] = 0;  // the old short label does not fit the new label: back to the first 8 characters
+            } else if (!strcmp(cmd, "DSH")){
+                if (strlen(arg) > DAB_SHORT_MAX){
+                    tx_str("ERR range\n");
+                    return;
+                }
+                snprintf(c.s[li].sname, sizeof c.s[li].sname, "%s", strcmp(arg, "-") ? arg : "");
             } else {
                 char *e;
                 unsigned long v = strtoul(arg, &e, 16);
@@ -4265,7 +4278,7 @@ static void handle(char *line){
     //   MXS <n> <svc>        replace service n
     //   MXD <n>              remove service n
     //   DPT <0..31>          programme type (FIG 0/17) of the service encoded here, 0 = none; on the air without a reconfiguration
-    // <svc> = source;SId;label;kbit/s;protection;slideshow[;codec[;pty]] as in ?MUX (source i2s, tone:<Hz> or zmq:<port>).
+    // <svc> = source;SId;label;kbit/s;protection;slideshow[;codec[;pty[;short]]] as in ?MUX (source i2s, tone:<Hz> or zmq:<port>).
     // A ZeroMQ service keeps the bitrate its sender uses; for zmq: the kbit/s and codec may be '-' (from the stream: until
     // data arrives the stored bitrate of that port, or 96 for a new port; the codec of a ZeroMQ service is always DAB+).
     // A change of only labels, slideshow flags or programme types goes on the air without a reconfiguration.

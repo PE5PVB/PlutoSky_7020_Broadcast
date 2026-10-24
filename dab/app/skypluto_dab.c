@@ -246,6 +246,7 @@ static void mux_to_ens(const mux_conf *c, dab_ensemble *e){
         e->svc[i].sls = c->s[i].sls;
         e->svc[i].mp2 = c->s[i].mp2;
         e->svc[i].pty = c->s[i].pty;
+        snprintf(e->svc[i].sname, sizeof e->svc[i].sname, "%s", c->s[i].sname);
     }
     // the SPI (EPG) travels in the PAD of the service encoded here: announced in FIG 0/13 while the carousel holds objects
     const int li = mux_local(c);

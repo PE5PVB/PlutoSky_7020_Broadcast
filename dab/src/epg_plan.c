@@ -473,7 +473,7 @@ int epg_generate(const epg_plan *p, const mux_conf *m, long long now, unsigned v
     }
     // the SI object: the ensemble and all its services
     dab_spi_service sv[MUX_MAX_SVC];
-    for (int s = 0; s < m->n; s++) sv[s] = (dab_spi_service){ m->s[s].sid, m->s[s].label };
+    for (int s = 0; s < m->n; s++) sv[s] = (dab_spi_service){ m->s[s].sid, m->s[s].label, m->s[s].sname };
     int len = dab_spi_si(obj, sizeof obj, version, m->ecc, m->eid, m->label, sv, m->n);
     char path[400];
     snprintf(path, sizeof path, "%s/si.bin", dir);

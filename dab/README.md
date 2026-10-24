@@ -152,6 +152,7 @@ during the test. `dab-test.sh <f> i2s` uses the I2S input (stereo 48 kHz) instea
 | `src/bitwriter.h` | MSB-first bit writer |
 | `src/dabplus_enc.*` | PCM → super frames, distribution of the budget over the AUs; the same interface for MPEG-1 Layer II |
 | `src/mp2_enc.*` | MPEG-1 Layer II encoder for DAB (48 kHz stereo; the DAB layout allows 112..192 kbit/s): psychoacoustic model 1 (ISO/IEC 11172-3 D.1), audio bandwidth 15 kHz at 192 kbit/s down to 12 kHz at 112, allocation hysteresis against "birdies", ScF-CRC (TS 103 466 B.3, one frame of delay) |
+| `src/dab_label.h` | the short label of a service (FIG 1 flag field): up to 8 characters of the 16-character label in the same order, set separately in the layout (`svc=…;codec;pty;short`), `DSH` and the web interface; `tests/test_label.c` |
 | `src/dab_pad.*` | Dynamic Label (DLS) in variable-size X-PAD, as a data stream element in the AU (or at the end of an MP2 frame) |
 | `src/dab_mot.*` | MOT slideshow in X-PAD (header mode, one image at a time) *(added after 2026-10-22)*; MOT directory mode carousel for the EPG (`dab_motdir`, see section 8) |
 | `src/dab_spi.*` | SPI (EPG) binary encoding, ETSI TS 102 371 basic profile: SI and PI objects, timePoint, bearerURI, MOT parameters ScopeStart/End/ID |

@@ -48,7 +48,8 @@ int  dab_spi_bearer(uint8_t *o, unsigned ecc, unsigned eid, unsigned sid, unsign
 // ---- objects ------------------------------------------------------------------------------------------------------------------
 typedef struct {
     unsigned sid;
-    const char *name;                      // the service label (medium name, up to 16 characters; short = first 8)
+    const char *name;                      // the service label (medium name, up to 16 characters)
+    const char *short_name;                // the short label (up to 8 characters); NULL or empty: the label's first 8
 } dab_spi_service;
 
 typedef struct {

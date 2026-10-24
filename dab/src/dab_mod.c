@@ -5,6 +5,7 @@
 #include "dab_crc.h"
 #include "aac_mdct.h"
 #include "dab_spi.h"
+#include "dab_label.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,8 +200,10 @@ static void figs_service_labels(dab_mod *m, const dab_ensemble *e){
         f[p++] = (uint8_t)e->svc[i].sid;
         label16(f + p, e->svc[i].label);
         p += 16;
-        f[p++] = 0xFF;
-        f[p++] = 0x00;
+        int flags = dab_short_flags(e->svc[i].label, e->svc[i].sname);
+        if (flags < 0) flags = 0xFF00; // not made of the label's characters (the layout parser refuses that): the first 8
+        f[p++] = (uint8_t)(flags >> 8);
+        f[p++] = (uint8_t)flags;
         f[0] = (uint8_t)((1 << 5) | (p - 1));
         fig_add(m, f, p);
     }
@@ -620,6 +623,7 @@ int dab_mod_set_meta(dab_mod *m, const dab_ensemble *e){
         m->ens.svc[i].sls = e->svc[i].sls;
         m->ens.svc[i].spi = e->svc[i].spi;
         m->ens.svc[i].pty = e->svc[i].pty;
+        snprintf(m->ens.svc[i].sname, sizeof m->ens.svc[i].sname, "%s", e->svc[i].sname);
     }
     build_figs(m);
     return 0;

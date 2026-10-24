@@ -20,6 +20,7 @@ typedef struct {
                                            // show it)
     int      mp2;                          // 1: MPEG-1 Layer II audio (DAB, ASCTy 0) instead of DAB+ (ASCTy 63)
     int      pty;                          // programme type 0..31 (FIG 0/17, international table), 0 = none
+    char     sname[9];                     // short label: up to 8 characters of the label in order, empty = its first 8
     int      spi;                          // 1: the PAD carries the SPI (EPG, basic profile) on X-PAD application types 16/17
                                            // (signalled in FIG 0/13 next to the slideshow)
 } dab_service;
@@ -58,7 +59,7 @@ void     dab_mod_set_phases_only(dab_mod *m, int on);
 // Returns 0, or -1: a change is still pending, or nothing changes, or it does not fit.
 int      dab_mod_reconfigure(dab_mod *m, const dab_ensemble *next, int at_cif);
 int      dab_mod_cif_count(const dab_mod *m);                 // the count of the next CIF pushed (0..4999)
-// labels, slideshow flags and programme types of the same services (same order and SIds): at once, no reconfiguration
+// labels, short labels, slideshow flags and programme types of the same services (same order and SIds): at once, no reconfiguration
 int      dab_mod_set_meta(dab_mod *m, const dab_ensemble *e);
 // Date and time (FIG 0/10, long form, UTC, once a second): utc_ms = the UTC time in milliseconds since 1970 at which the next
 // transmission frame begins on the air (the start of its null symbol, EN 300 401 14.3.3). Call before every dab_mod_push_cif();

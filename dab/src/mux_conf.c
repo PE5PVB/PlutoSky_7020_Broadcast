@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mux_conf.h"
+#include "dab_label.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,14 @@ void mux_default(mux_conf *c){
 static int label_ok(const char *s){
     size_t n = strlen(s);
     if (n < 1 || n > 16) return 0;
+    for (; *s; s++)
+        if (*s < 0x20 || *s > 0x7E || *s == ';' || *s == '|') return 0;
+    return 1;
+}
+
+// a short label: empty (= the first 8 characters of the label) or up to 8 printable characters
+static int label_ok_short(const char *s){
+    if (strlen(s) > DAB_SHORT_MAX) return 0;
     for (; *s; s++)
         if (*s < 0x20 || *s > 0x7E || *s == ';' || *s == '|') return 0;
     return 1;
@@ -88,10 +97,10 @@ int mux_parse(const char *text, mux_conf *c, char *err, size_t errlen){
             snprintf(c->label, sizeof c->label, "%s", val);
         } else if (!strcmp(key, "svc")){
             if (c->n >= MUX_MAX_SVC) FAIL("at most %d services", MUX_MAX_SVC);
-            char f[8][40];
+            char f[9][40];
             int nf = 0;
             const char *q = val;
-            while (nf < 8){
+            while (nf < 9){
                 size_t m = strcspn(q, ";");
                 if (m >= sizeof f[0]) FAIL("line %d: field too long", lineno);
                 memcpy(f[nf], q, m);
@@ -101,7 +110,7 @@ int mux_parse(const char *text, mux_conf *c, char *err, size_t errlen){
                 if (*q != ';') break;
                 q++;
             }
-            if (nf < 6) FAIL("line %d: svc=source;SId;label;kbit/s;protection;slideshow[;codec[;pty]]", lineno);
+            if (nf < 6) FAIL("line %d: svc=source;SId;label;kbit/s;protection;slideshow[;codec[;pty[;short]]]", lineno);
             mux_service *s = &c->s[c->n];
             if (!strcmp(f[0], "i2s")) s->src = MUX_SRC_I2S;
             else if (!strncmp(f[0], "tone:", 5)){
@@ -127,9 +136,17 @@ int mux_parse(const char *text, mux_conf *c, char *err, size_t errlen){
                 FAIL("service %d: codec aac or mp2", c->n + 1);
             s->mp2 = !strcmp(codec, "mp2");
             s->pty = 0;
-            if (nf == 8 && f[7][0]){
+            if (nf >= 8 && f[7][0]){
                 s->pty = (int)strtol(f[7], &e, 10);
                 if (*e || s->pty < 0 || s->pty > 31) FAIL("service %d: programme type 0..31", c->n + 1);
+            }
+            s->sname[0] = 0;
+            if (nf == 9 && strcmp(f[8], "-")){
+                if (!label_ok_short(f[8])) FAIL("service %d: short label 1..8 printable characters, no ';'", c->n + 1);
+                if (f[8][0] && dab_short_flags(s->label, f[8]) < 0)
+                    FAIL("service %d: the short label '%s' must be made of characters of the label '%s', in the same order",
+                         c->n + 1, f[8], s->label);
+                snprintf(s->sname, sizeof s->sname, "%s", f[8]);
             }
             if (s->mp2 && s->src == MUX_SRC_ZMQ)
                 FAIL("service %d: a ZeroMQ service is DAB+ (AAC); MP2 is only for the service encoded here", c->n + 1);
@@ -181,8 +198,10 @@ int mux_format(const mux_conf *c, char *out, size_t outlen){
         if (s->src == MUX_SRC_ZMQ) snprintf(src, sizeof src, "zmq:%d", s->port);
         else if (s->src == MUX_SRC_TONE) snprintf(src, sizeof src, "tone:%d", s->tone_hz);
         else snprintf(src, sizeof src, "i2s");
-        char tail[16] = "";
-        if (s->pty > 0)
+        char tail[40] = "";
+        if (s->sname[0])
+            snprintf(tail, sizeof tail, ";%s;%d;%s", s->mp2 ? "mp2" : "aac", s->pty, s->sname);
+        else if (s->pty > 0)
             snprintf(tail, sizeof tail, ";%s;%d", s->mp2 ? "mp2" : "aac", s->pty);
         else if (s->mp2)
             snprintf(tail, sizeof tail, ";mp2");

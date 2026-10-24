@@ -197,7 +197,7 @@ int dab_spi_si(uint8_t *out, int cap, unsigned version, unsigned ecc, unsigned e
     dab_spi_text(&w, T_MEDIUM_NAME, mn);
     for (int i = 0; i < nsvc; i++){
         dab_spi_open(&w, T_SERVICE);
-        name_cut(sn, sizeof sn, svc[i].name, 8);
+        name_cut(sn, sizeof sn, svc[i].short_name && svc[i].short_name[0] ? svc[i].short_name : svc[i].name, 8);
         name_cut(mn, sizeof mn, svc[i].name, 16);
         dab_spi_text(&w, T_SHORT_NAME, sn);
         dab_spi_text(&w, T_MEDIUM_NAME, mn);
