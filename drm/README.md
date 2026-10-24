@@ -1,0 +1,30 @@
+# DRM+ (robustness mode E) transmitter
+
+An own DRM+ modulator, written from ETSI ES 201 980 V4.3.1 (no code of other DRM projects is used). It is the first step towards
+a DRM+ mode of the exciter: a signal generator that produces the complex baseband at 3.072 MS/s, which is the sample rate of the
+PlutoSky's AD9361 path.
+
+Status: **offline modulator and an independent checker; not yet on the Pluto and never received by a real DRM+ receiver.**
+
+| | |
+|---|---|
+| `src/drm_e.[ch]` | channel coding (energy dispersal, convolutional mother code 1/6 with the punctured rates of tables 27/28, bit interleavers, 4-QAM and 16-QAM), FAC and SDC content, MSC cell interleaver (convolutional, D = 6), the time-frequency grid with all pilots (time, gain, AFS), OFDM (6912-point IDFT, guard interval 768 samples) |
+| `src/drm_tables.h` | the pilot tables of the standard, **generated** by `tools/gen_drm_tables.py` from the text of the standard |
+| `tools/drm_tx_file.c` | writes a signal file (float32 I/Q) with test bytes in stream 0 |
+| `tests/test_drm_e.c` | PRBS against table 26, CRC property, the cell counts of the standard (244 FAC cells per frame, 936 SDC cells, 29842 MSC cells per super frame), payload size per protection level against table J.5, guard interval |
+| `tests/check_drm.py` | independent receiver (numpy): FFT demodulation, pilot comparison, FAC and SDC with their CRC, MSC decoded with a Viterbi decoder to the transmitted bytes |
+
+```
+make test                                      # unit tests
+build/drm_tx_file tx.cf32 4 pay.bin 4 3 0      # 4 super frames, 4-QAM, protection 3 (rate 1/2), SDC mode 0
+python3 tests/check_drm.py tx.cf32 pay.bin 4 3 0
+```
+
+Checked so far: all 8 MSC protection levels give the payload of table J.5; the checker decodes FAC, SDC and every multiplex frame
+bit-exact for 4-QAM protection 0..3 and 16-QAM protection 0..3 and both SDC modes. The checker shares no code with the
+transmitter but is written by the same reading of the standard: a real receiver is still needed to rule out a common
+misreading.
+
+Not yet: the audio (the AAC audio super frame with the error-robust bit order of clause 5.4, the CRC bits and the frame borders),
+the SDC entities for it beyond the minimum, the spectrum mask, a real-time version (ARM) and the path to the AD9361 (the stock DMA
+route needs a multiplexer in the FPGA).
