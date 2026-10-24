@@ -2990,8 +2990,20 @@ static void handle(char *line){
     if (cmd[0] == '?'){
         // ?MUX: the layout on one line, fields separated by '|':
         //   eid=<hex>|lab=<ensemble label>|cu=<used>|n=<services>|1=<service 1>|2=...
-        // with each service as in the layout file: source;SId;label;kbit/s;protection;slideshow;codec;pty;short (codec aac or
-        // mp2, pty = programme type 0..31, 0 = none, short = the short label, empty = the label's first 8 characters)
+        // with each service as in the layout file: source;SId;label;kbit/s;protection;slideshow;codec;pty (codec aac or mp2,
+        // pty = programme type 0..31, 0 = none). The short labels are not in it (the encoder's memory for this line is
+        // small): ?DSH gives the one of the service encoded here.
+        if (!strcmp(cmd, "?DSH")){
+            int li = mux_local(&dmux);
+            char rb2[24];
+            if (li < 0)
+                tx_str("ERR nolocal\n");
+            else {
+                snprintf(rb2, sizeof rb2, "sh=%s\n", dmux.s[li].sname);
+                tx_str(rb2);
+            }
+            return;
+        }
         if (!strcmp(cmd, "?MUX")){
             static const char *const pr[9] = { "", "1A", "2A", "3A", "4A", "1B", "2B", "3B", "4B" };
             static char rb[900];
@@ -3005,9 +3017,8 @@ static void handle(char *line){
                     snprintf(src, sizeof src, "tone:%d", s->tone_hz);
                 else
                     snprintf(src, sizeof src, "i2s");
-                n += snprintf(rb + n, sizeof rb - (size_t)n, "|%d=%s;%04X;%s;%d;%s;%d;%s;%d;%s", i + 1, src, s->sid, s->label,
-                              s->kbps, pr[(s->prot >= 1 && s->prot <= 8) ? s->prot : 3], s->sls, s->mp2 ? "mp2" : "aac", s->pty,
-                              s->sname);
+                n += snprintf(rb + n, sizeof rb - (size_t)n, "|%d=%s;%04X;%s;%d;%s;%d;%s;%d", i + 1, src, s->sid, s->label,
+                              s->kbps, pr[(s->prot >= 1 && s->prot <= 8) ? s->prot : 3], s->sls, s->mp2 ? "mp2" : "aac", s->pty);
             }
             snprintf(rb + n, sizeof rb - (size_t)n, "\n");
             tx_str(rb);
@@ -4564,6 +4575,18 @@ static void handle(char *line){
             fflush(stderr);
             tx_str("ERR range\n");
             return;
+        }
+        // MXS without the short field keeps the short label of the replaced service as long as the new label still holds it
+        // ('-' in the field means automatic)
+        if (!strcmp(cmd, "MXS")){
+            const char *sp = strchr(arg, ' ');
+            int semis = 0;
+            for (const char *q = sp ? sp : ""; *q; q++)
+                semis += *q == ';';
+            int n = atoi(arg);
+            if (semis < 8 && n >= 1 && n <= c.n && n <= dmux.n && !c.s[n - 1].sname[0] &&
+                dab_short_flags(c.s[n - 1].label, dmux.s[n - 1].sname) >= 0)
+                snprintf(c.s[n - 1].sname, sizeof c.s[n - 1].sname, "%s", dmux.s[n - 1].sname);
         }
         // a ZeroMQ service keeps the bitrate its sender uses (as stored); a new port starts with the given one
         for (int i = 0; i < c.n; i++)

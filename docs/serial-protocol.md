@@ -219,12 +219,14 @@ encoder and builds the multiplex; the FPGA does the OFDM. The DAB settings are n
 | `MXA <svc>` | | add a service at the end of the layout |
 | `MXS <n> <svc>` | n = 1 … services | replace service n |
 | `MXD <n>` | n = 1 … services | remove service n (the last one cannot be removed) |
-| `?MUX` | | the layout on one line, fields separated by `\|`: `eid=8FED\|lab=PicoAudio DAB\|cu=384\|n=2\|1=i2s;8F01;PicoAudio;192;2A;1;aac;10;PicoAu\|2=zmq:2491;8F02;MPB RADIO 1;128;1A;1;aac;0;` (a service is `source;SId;label;kbit/s;protection;slideshow;codec;pty;short`; `short` is empty when it is the label's first 8 characters) |
+| `?MUX` | | the layout on one line, fields separated by `\|`: `eid=8FED\|lab=PicoAudio DAB\|cu=384\|n=2\|1=i2s;8F01;PicoAudio;192;2A;1;aac;10\|2=zmq:2491;8F02;MPB RADIO 1;128;1A;1;aac;0` (a service is `source;SId;label;kbit/s;protection;slideshow;codec;pty`; the short labels are not in this line, see `?DSH`) |
+| `?DSH` | | `sh=PERadio`: the short label of the service encoded on the Pluto; `sh=` (empty) when it is automatic (the label's first 8 characters); `ERR nolocal` when there is none |
 | `?SLS` | | slideshow: `on=1 n=1 int=20 kb=18 free=376 s=18432,0,0,0,0,0,0,0` (flag, slides, interval s, kB used, kB free in the flash, size of slide 1..8 in bytes) |
 
 `<svc>` is a service as in `?MUX` and the layout file: `source;SId;label;kbit/s;protection;slideshow[;codec[;pty[;short]]]` with source `i2s`, `tone:<Hz>` or
 `zmq:<port>`, codec `aac` (default) or `mp2`, pty the programme type 0..31 (0 = none) and short the short label (up to 8 characters of the label
-in the same order; empty or `-` = the label's first 8; a short label that is not made of the label's characters gives `ERR range`). For a `zmq:` service the kbit/s and codec may be `-`
+in the same order; `-` = automatic, the label's first 8; a short label that is not made of the label's characters gives `ERR range`). `MXS` without the
+short field keeps the short label of the replaced service when the new label still holds its characters (else it becomes automatic); `MXA` without it is automatic. For a `zmq:` service the kbit/s and codec may be `-`
 (from the stream: the stored bitrate of that port, or 96 for a new one, until the stream's own takes over; a ZeroMQ service is always DAB+). Labels may not contain `;` or `|`. The layout commands answer `OK`, or `ERR range` when the result
 would not be a valid layout (more than 864 CU, a SId or port taken twice, a second service encoded on the Pluto, a bitrate that does not suit the
 codec or protection), `ERR nolocal` when there is no service encoded on the Pluto. A ZeroMQ service keeps the bitrate its sender uses. Everything is
