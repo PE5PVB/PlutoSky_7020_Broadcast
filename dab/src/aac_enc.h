@@ -27,4 +27,10 @@ int aacenc_set_dse(aacenc *e, const uint8_t *data, int len);
 // AudioSpecificConfig (AAC-LC, frameLengthFlag = 1) for decoders that need it (tests); returns its length (2)
 int aacenc_asc(const aacenc *e, uint8_t asc[2]);
 
+// DRM output (ETSI ES 201 980 clause 5.4.1): call aacenc_set_drm() right after aacenc_open(), then aacenc_frame_drm() for
+// every frame: one error robust AAC frame (without the CRC, byte aligned); the 8-bit CRC for the audio super frame in *crc.
+// 48 kHz, stereo or mono, 960 lines, no noise substitution.
+void aacenc_set_drm(aacenc *e);
+int  aacenc_frame_drm(aacenc *e, const float *pcm, int target_bytes, int max_bytes, uint8_t *out, uint8_t *crc);
+
 #endif

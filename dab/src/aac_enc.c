@@ -57,6 +57,7 @@ typedef struct {
 
 struct aacenc {
     int sr, ch, sr_index, max_sfb_l, max_sfb_s, no_short, force_short, no_pns;
+    int drm;                      // DRM bit accounting (aacenc_set_drm): 5-bit books, one section per band of book 11, no ids
     mdct_plan mdct_l, mdct_s;
     float win_l[2 * NL], win_s[2 * NS], win_start[2 * NL], win_stop[2 * NL];
     float old[2][NL], mid[2][NL]; // input frames n-2 and n-1 (the block being coded is old|mid)
@@ -239,10 +240,11 @@ static int band_nonzero(const int *q, int a, int n){
 
 // code books (Viterbi per group), scale factors of zero bands inside real sections, global gain; returns the ICS bits
 // (global gain, section data, scale factors, spectral data and the three tool flags; not ics_info)
-static int section_and_count(const layout *L, chdata *c){
+static int section_and_count(const layout *L, chdata *c, int drm){
     static const int INF = 1 << 29;
     int cost[MAXBANDS][NBOOK], best[NSFB_L][NBOOK], from[NSFB_L][NBOOK];
-    const int hdr = 4 + lenbits(L);
+    // DRM (clause 5.4.1): the book field has 5 bits, and every band of book 11 is a section of its own without a length
+    const int hdr = (drm ? 5 : 4) + lenbits(L);
     for (int b = 0; b < L->nbands; b++){
         const int a = L->start[b], n = L->start[b + 1] - a;
         int maxabs = 0;
@@ -270,14 +272,16 @@ static int section_and_count(const layout *L, chdata *c){
                     best[s][cb] = INF;
                     continue;
                 }
+                const int h = (drm && cb == ESC_HCB) ? 5 : hdr;
                 if (s == 0){
-                    best[s][cb] = cc + hdr;
+                    best[s][cb] = cc + h;
                     from[s][cb] = -1;
                     continue;
                 }
-                int m = best[s - 1][cb], arg = cb; // continue the section, or start a new one after pmin
-                if (best[s - 1][pmin] < INF && best[s - 1][pmin] + hdr < m){
-                    m = best[s - 1][pmin] + hdr;
+                int m = best[s - 1][cb] >= INF ? INF : best[s - 1][cb] + (h == 5 && drm && cb == ESC_HCB ? 5 : 0), arg = cb;
+                // continue the section (book 11 in DRM: a new one-band section), or start a new one after pmin
+                if (best[s - 1][pmin] < INF && best[s - 1][pmin] + h < m){
+                    m = best[s - 1][pmin] + h;
                     arg = pmin;
                 }
                 best[s][cb] = m >= INF ? INF : m + cc;
@@ -303,13 +307,16 @@ static int section_and_count(const layout *L, chdata *c){
         if (band_nonzero(c->q, L->start[b], L->start[b + 1] - L->start[b])) prevsf = c->sf[b];
         else if (c->cb[b] != ZERO_HCB && c->cb[b] != NOISE_HCB) c->sf[b] = prevsf;
     }
-    int bits = 8 + 3; // global_gain, pulse/tns/gain-control flags
+    // global_gain and the pulse/tns/gain-control flags; DRM: global_gain, the TNS and LTP flags and the two length fields of the
+    // reordered spectral data (14 + 6 bits)
+    int bits = drm ? 8 + 2 + 14 + 6 : 8 + 3;
     for (int g = 0; g < L->ngroups; g++){
         const int b0 = g * L->max_sfb;
         for (int s = 0; s < L->max_sfb;){
             int e2 = s;
             while (e2 < L->max_sfb && c->cb[b0 + e2] == c->cb[b0 + s]) e2++;
-            bits += sect_hdr_bits(L, e2 - s);
+            if (drm && c->cb[b0 + s] == ESC_HCB) bits += 5 * (e2 - s);
+            else bits += (drm ? 1 : 0) + sect_hdr_bits(L, e2 - s);
             s = e2;
         }
     }
@@ -485,6 +492,15 @@ static int choose_sf(const float *x, const float *xa34, int n, float en, float a
 
 static int element_bits(const aacenc *e){
     const layout *L = &e->L;
+    if (e->drm){ // the header of clause 5.4.1: reserved bit, window sequence and shape, max_sfb [and grouping], M/S mask
+        int bits = 4 + (L->seq == EIGHT_SHORT ? 4 + 7 : 6);
+        if (e->ch == 2){
+            int any = 0;
+            for (int b = 0; b < L->nbands; b++) any |= e->ms[b];
+            bits += 2 + (any ? L->nbands : 0);
+        }
+        return bits;
+    }
     int bits = 3 + 4 + 3; // element id, tag, ID_END
     if (e->dse_len) bits += 3 + 4 + 1 + 8 + (e->dse_len >= 255 ? 8 : 0) + 8 * e->dse_len;
     if (e->ch == 2){
@@ -544,7 +560,7 @@ static int quantise_all(aacenc *e, double off_db){
             if (d->sf[b] < 0) d->sf[b] = 0;
     }
     int bits = element_bits(e);
-    for (int c = 0; c < e->ch; c++) bits += section_and_count(L, &e->cd[c]);
+    for (int c = 0; c < e->ch; c++) bits += section_and_count(L, &e->cd[c], e->drm);
     return bits;
 }
 
@@ -766,7 +782,9 @@ static void build_layout_short(aacenc *e, int attack_win){
     L->start[b] = pos;
 }
 
-int aacenc_frame(aacenc *e, const float *pcm, int target_bytes, int max_bytes, int pad_to, uint8_t *out){
+// Steps 1..4 of a frame (shared by the DAB+ and the DRM output): window sequence, transform, M/S, rate control to target_bits,
+// never above max_bits. *Lw gets the layout to write (an empty one when nothing fits). Returns the bits counted.
+static int frame_analyse(aacenc *e, const float *pcm, int target_bits, int max_bits, layout *Lw_out){
     // 1. window sequence of the block old|mid, with mid|new as look-ahead
     analyse_new(e, pcm);
     const int cur_short = e->next_short, cur_attack = e->next_attack; // decided one frame ago for this block
@@ -875,7 +893,6 @@ int aacenc_frame(aacenc *e, const float *pcm, int target_bytes, int max_bytes, i
         for (int k = 0; k < NL; k++) e->Xa34[c][k] = powf(fabsf(e->X[c][k]), 0.75f);
 
     // 4. rate control: the lowest threshold offset (best quality) whose bits fit the target
-    const int target_bits = target_bytes * 8 - 7, max_bits = max_bytes * 8 - 7;
     // search around the last frame's offset first (6 halvings: 24 dB down to 0.4 dB), the full range only when that bracket
     // does not hold it
     double lo = e->last_off - 12.0, hi = e->last_off + 12.0, best = 60.0;
@@ -908,16 +925,22 @@ int aacenc_frame(aacenc *e, const float *pcm, int target_bytes, int max_bytes, i
         bits = quantise_all(e, o);
     }
     e->last_off = best;
-    layout Lw = *L;
+    *Lw_out = *L;
     if (bits > max_bits){ // emergency: an empty frame
-        Lw.max_sfb = 0;
-        Lw.nbands = 0;
+        Lw_out->max_sfb = 0;
+        Lw_out->nbands = 0;
         for (int c = 0; c < e->ch; c++){
             memset(&e->cd[c], 0, sizeof e->cd[c]);
             e->cd[c].global_gain = 100;
         }
         memset(e->ms, 0, sizeof e->ms);
     }
+    return bits;
+}
+
+int aacenc_frame(aacenc *e, const float *pcm, int target_bytes, int max_bytes, int pad_to, uint8_t *out){
+    layout Lw;
+    frame_analyse(e, pcm, target_bytes * 8 - 7, max_bytes * 8 - 7, &Lw);
 
     // 5. bitstream
     bitwriter w;
@@ -957,6 +980,224 @@ int aacenc_frame(aacenc *e, const float *pcm, int target_bytes, int max_bytes, i
         bw_put(&w, 7, 3);
         bw_align(&w);
     }
+    if (w.overflow) return -1;
+    return (int)bw_bytes(&w);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// DRM (ETSI ES 201 980 clause 5.4.1): error robust AAC with the 960 transform, no PNS, the 5-bit section books of VCB11 and the
+// reordered spectral data (HCR, ISO/IEC 14496-3 Amd. 1 8.5.3.3). The frame is
+//   header (reserved bit, window sequence and shape, max_sfb [grouping], M/S mask)           = stereo1 / mono1
+//   per channel: TNS flag, LTP flag, global gain, sections, scale factors, two length fields  = stereo2,3 / mono1
+//   [TNS data: none]
+//   per channel: the spectral data in HCR order                                               = stereo6,7 / mono3
+// An 8-bit CRC over everything before the spectral data goes in front of the frame in the audio super frame.
+
+void aacenc_set_drm(aacenc *e){
+    e->drm = 1;
+    e->no_pns = 1;
+}
+
+typedef struct {
+    int cb;                  // the book of the section
+    int nbits;               // bits of the codeword (code, sign bits, escape sequences)
+    uint8_t bits[64];        // one per byte
+} hcw;
+
+// largest codeword per book (table of the standard), used for the segment widths
+static const uint8_t hcr_maxlen[12] = { 0, 11, 9, 20, 16, 13, 11, 14, 12, 17, 14, 49 };
+
+// one codeword (a quadruple or a pair) of book cb at q
+static int code_unit(const int *q, int cb, uint8_t *bits){
+    uint8_t buf[16];
+    bitwriter w;
+    bw_init(&w, buf, sizeof buf);
+    const int dim = hcb[cb].dim, idx = hcb_index(cb, q), len = aac_hcb_len[cb][idx];
+    bw_put(&w, aac_hcb_code[cb][idx], len);
+    if (!hcb[cb].sign)
+        for (int k = 0; k < dim; k++)
+            if (q[k]) bw_put(&w, q[k] < 0, 1);
+    if (cb == ESC_HCB)
+        for (int k = 0; k < dim; k++) put_esc(&w, abs(q[k]));
+    const int n = (int)bw_bits(&w);
+    for (int i = 0; i < n; i++) bits[i] = (buf[i >> 3] >> (7 - (i & 7))) & 1u;
+    return n;
+}
+
+// The codewords in the order of the priority codebooks 11, 9, 7, 5, 3, 1 (a book and its partner of the pair share a priority),
+// then by scale factor band, then by groups of 4 lines
+static int hcr_collect(const layout *L, const chdata *c, hcw *cw){
+    static const int prio[6] = { 11, 9, 7, 5, 3, 1 };
+    int n = 0;
+    for (int pi = 0; pi < 6; pi++)
+        for (int s = 0; s < L->max_sfb; s++){
+            const int width = (L->start[s + 1] - L->start[s]) / L->glen[0]; // one window
+            for (int wi = 0; 4 * wi < width; wi++)
+                for (int g = 0; g < L->ngroups; g++){
+                    const int b = g * L->max_sfb + s, cb = c->cb[b];
+                    if (!(cb == prio[pi] || (prio[pi] < 11 && cb == prio[pi] + 1))) continue;
+                    const int dim = hcb[cb].dim, gcc = 4 * L->glen[g] / dim, blen = L->start[b + 1] - L->start[b];
+                    for (int k = 0; k < gcc; k++){
+                        const int off = dim * (k + wi * gcc);
+                        if (off + dim > blen) break;
+                        cw[n].cb = cb;
+                        cw[n].nbits = code_unit(c->q + L->start[b] + off, cb, cw[n].bits);
+                        n++;
+                    }
+                }
+        }
+    return n;
+}
+
+// Packs the codewords into the reordered spectral data of one channel: segments of fixed widths, the first codewords (priority
+// codewords) at the start of a segment each, the others into the free bits of the segments, alternately from the end and from
+// the start of what is left, in the order in which the decoder looks for them. out[] gets *len bits; returns 0, or -1.
+static int hcr_pack(const hcw *cw, int M, uint8_t *out, int *len, int *longest){
+    int total = 0, lg = 0;
+    for (int i = 0; i < M; i++){
+        total += cw[i].nbits;
+        if (cw[i].nbits > lg) lg = cw[i].nbits;
+    }
+    if (M == 0){
+        *len = 0;
+        *longest = 0;
+        return 0;
+    }
+    if (lg > 49) return -1;
+    int width[512], off[513];
+    for (int i = 0; i < M; i++){
+        width[i] = hcr_maxlen[cw[i].cb] < lg ? hcr_maxlen[cw[i].cb] : lg;
+        if (cw[i].nbits > width[i]) return -1;
+    }
+    for (int N = 1; N <= M; N++){
+        off[0] = 0;
+        for (int i = 0; i < N; i++) off[i + 1] = off[i] + width[i];
+        if (off[N] < total) continue; // not enough room for all bits
+        memset(out, 0, (size_t)off[N]);
+        int lo[512], hi[512], dir[512], got[512], done[512];
+        for (int i = 0; i < N; i++){ // the priority codewords at the start of their segments
+            for (int k = 0; k < cw[i].nbits; k++) out[off[i] + k] = cw[i].bits[k];
+            lo[i] = off[i] + cw[i].nbits;
+            hi[i] = off[i] + width[i];
+            dir[i] = -1; // the decoder reads what is left from the end of the segment
+        }
+        const int np = M - N, sets = M / N;
+        for (int j = 0; j < np; j++) got[j] = done[j] = 0;
+        for (int set = 1; set <= sets; set++){
+            for (int trial = 0; trial < N; trial++)
+                for (int base = 0; base < N; base++){
+                    const int seg = (trial + base) % N, ci = base + (set - 1) * N;
+                    if (ci >= np) break;
+                    if (done[ci] || lo[seg] >= hi[seg]) continue;
+                    const hcw *w = &cw[N + ci];
+                    int take = w->nbits - got[ci];
+                    if (take > hi[seg] - lo[seg]) take = hi[seg] - lo[seg];
+                    for (int t = 0; t < take; t++){
+                        const int pos = dir[seg] < 0 ? --hi[seg] : lo[seg]++;
+                        out[pos] = w->bits[got[ci] + t];
+                    }
+                    got[ci] += take;
+                    if (got[ci] == w->nbits) done[ci] = 1;
+                }
+            for (int i = 0; i < N; i++) dir[i] = -dir[i];
+        }
+        int ok = 1;
+        for (int j = 0; j < np; j++) ok &= done[j];
+        if (ok){
+            *len = off[N];
+            *longest = lg;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void put_bits_arr(bitwriter *w, const uint8_t *b, int n){
+    for (int i = 0; i < n; i++) bw_put(w, b[i], 1);
+}
+
+// TNS flag, LTP flag, global gain, section data, scale factors, the length fields (stereo2/3, mono1)
+static void write_side_drm(const layout *L, const chdata *c, bitwriter *w, int hlen, int hlong){
+    bw_put(w, 0, 1); // tns_data_present
+    bw_put(w, 0, 1); // ltp_data_present
+    bw_put(w, (uint32_t)c->global_gain, 8);
+    const int lb = lenbits(L), esc = (1 << lb) - 1;
+    for (int g = 0; g < L->ngroups; g++){
+        const int b0 = g * L->max_sfb;
+        for (int s = 0; s < L->max_sfb;){
+            const int cb = c->cb[b0 + s];
+            if (cb == ESC_HCB){ // VCB11: one band per section, no length
+                bw_put(w, (uint32_t)cb, 5);
+                s++;
+                continue;
+            }
+            int e2 = s;
+            while (e2 < L->max_sfb && c->cb[b0 + e2] == cb) e2++;
+            int len = e2 - s;
+            bw_put(w, (uint32_t)cb, 5);
+            while (len >= esc){
+                bw_put(w, (uint32_t)esc, lb);
+                len -= esc;
+            }
+            bw_put(w, (uint32_t)len, lb);
+            s = e2;
+        }
+    }
+    int last = c->global_gain;
+    for (int b = 0; b < L->nbands; b++){
+        if (c->cb[b] == ZERO_HCB) continue;
+        const int d = c->sf[b] - last + 60;
+        bw_put(w, aac_scf_code[d], aac_scf_len[d]);
+        last = c->sf[b];
+    }
+    bw_put(w, (uint32_t)hlen, 14);
+    bw_put(w, (uint32_t)hlong, 6);
+}
+
+int aacenc_frame_drm(aacenc *e, const float *pcm, int target_bytes, int max_bytes, uint8_t *out, uint8_t *crc){
+    layout Lw;
+    // the spectral data may be a few bits longer than counted (the HCR segments): keep 6 bytes in reserve
+    frame_analyse(e, pcm, (target_bytes - 6) * 8, (max_bytes - 6) * 8, &Lw);
+    static hcw cw[2][512];
+    static uint8_t sp[2][8192];
+    int hlen[2] = { 0, 0 }, hlong[2] = { 0, 0 }, ncw[2];
+    for (int c = 0; c < e->ch; c++){
+        ncw[c] = hcr_collect(&Lw, &e->cd[c], cw[c]);
+        if (hcr_pack(cw[c], ncw[c], sp[c], &hlen[c], &hlong[c]) != 0) return -1;
+    }
+    bitwriter w;
+    bw_init(&w, out, (size_t)max_bytes);
+    bw_put(&w, 0, 1); // ics_reserved_bit
+    bw_put(&w, (uint32_t)Lw.seq, 2);
+    bw_put(&w, 0, 1); // window_shape: sine
+    if (Lw.seq == EIGHT_SHORT){
+        bw_put(&w, (uint32_t)Lw.max_sfb, 4);
+        uint32_t grouping = 0;
+        int win = 0;
+        for (int g = 0; g < Lw.ngroups; g++)
+            for (int k = 0; k < Lw.glen[g]; k++, win++)
+                if (win > 0) grouping = (grouping << 1) | (k > 0);
+        bw_put(&w, grouping, 7);
+    } else bw_put(&w, (uint32_t)Lw.max_sfb, 6);
+    if (e->ch == 2){
+        int any = 0;
+        for (int b = 0; b < Lw.nbands; b++) any |= e->ms[b];
+        bw_put(&w, any ? 1 : 0, 2);
+        if (any)
+            for (int b = 0; b < Lw.nbands; b++) bw_put(&w, (uint32_t)e->ms[b], 1);
+    }
+    for (int c = 0; c < e->ch; c++) write_side_drm(&Lw, &e->cd[c], &w, hlen[c], hlong[c]);
+    // the CRC covers everything up to here (bits, not bytes)
+    const int crc_bits = (int)bw_bits(&w);
+    uint32_t r = 0xFF; // G8 = x^8 + x^4 + x^3 + x^2 + 1, register all ones, result inverted
+    for (int i = 0; i < crc_bits; i++){
+        const uint32_t fb = (((out[i >> 3] >> (7 - (i & 7))) & 1u) ^ (r >> 7)) & 1u;
+        r = (r << 1) & 0xFF;
+        if (fb) r ^= 0x1D;
+    }
+    *crc = (uint8_t)~r;
+    for (int c = 0; c < e->ch; c++) put_bits_arr(&w, sp[c], hlen[c]);
+    bw_align(&w);
     if (w.overflow) return -1;
     return (int)bw_bytes(&w);
 }
