@@ -206,7 +206,8 @@ encoder and builds the multiplex; the FPGA does the OFDM. The DAB settings are n
 | `M FM` / `M DAB` | default `FM` | the mode. `M DAB`: TX bandwidth at least 3 MHz for the session (the FM value comes back with `M FM`), mask monitor, ALC and LO nulling pause (they measure an FM carrier), the program starts and is restarted if it stops. `ERR nobit` = bitstream without DAB, `ERR nodab` = `/mnt/jffs2/skypluto-dab` missing, `ERR band` = the frequency is not in Band III (174–240 MHz; send `F <channel>` first). An `F` outside Band III while in DAB mode switches to FM by itself (an encoder that does not know `M`) |
 | `DBR <kbit/s>` | 32 … 192, multiple of 8 | bitrate of the service encoded on the Pluto (stored in the layout) |
 | `DCO aac` / `DCO mp2` | `aac` | its codec: DAB+ (AAC) or classic DAB (MPEG-1 Audio Layer II, stereo, 112, 128, 160 or 192 kbit/s; `ERR range` when the bitrate does not suit it). Radios without DAB+ play only the latter. Goes through a reconfiguration |
-| `DSV <text>` | 1 … 16 ASCII characters, no `;` | its service label |
+| `DSV <text>` | 1 … 16 ASCII characters, no `;` | its service label (the long name). A short label that no longer fits the new label is cleared (back to the first 8 characters) |
+| `DSH <text>` / `DSH -` | 1 … 8 ASCII characters that occur in the service label in the same order (`PE5PVB Radio` → `PE5PVB`, `Radio`, `PERadio`; case counts), no `;`; `-` = the label's first 8 characters | its short label (FIG 1: the label's characters picked by a flag field, so it cannot be any text). `ERR range` when it is longer than 8 or not made of the label's characters. Send it after `DSV`. On the air at once |
 | `DEN <text>` | 1 … 16 ASCII characters, no `;` | the ensemble label |
 | `DSI <hex>` | 4 hex digits, not used by another service | its service identifier |
 | `DLS <text>` | up to 128 bytes, UTF-8 | dynamic label (the successor of RDS RadioText); changes without interruption |
@@ -218,11 +219,12 @@ encoder and builds the multiplex; the FPGA does the OFDM. The DAB settings are n
 | `MXA <svc>` | | add a service at the end of the layout |
 | `MXS <n> <svc>` | n = 1 … services | replace service n |
 | `MXD <n>` | n = 1 … services | remove service n (the last one cannot be removed) |
-| `?MUX` | | the layout on one line, fields separated by `\|`: `eid=8FED\|lab=PicoAudio DAB\|cu=384\|n=2\|1=i2s;8F01;PicoAudio;192;2A;1;aac\|2=zmq:2491;8F02;MPB RADIO 1;128;1A;1;aac` |
+| `?MUX` | | the layout on one line, fields separated by `\|`: `eid=8FED\|lab=PicoAudio DAB\|cu=384\|n=2\|1=i2s;8F01;PicoAudio;192;2A;1;aac;10;PicoAu\|2=zmq:2491;8F02;MPB RADIO 1;128;1A;1;aac;0;` (a service is `source;SId;label;kbit/s;protection;slideshow;codec;pty;short`; `short` is empty when it is the label's first 8 characters) |
 | `?SLS` | | slideshow: `on=1 n=1 int=20 kb=18 free=376 s=18432,0,0,0,0,0,0,0` (flag, slides, interval s, kB used, kB free in the flash, size of slide 1..8 in bytes) |
 
-`<svc>` is a service as in `?MUX` and the layout file: `source;SId;label;kbit/s;protection;slideshow[;codec[;pty]]` with source `i2s`, `tone:<Hz>` or
-`zmq:<port>`, codec `aac` (default) or `mp2` and pty the programme type 0..31 (0 = none). For a `zmq:` service the kbit/s and codec may be `-`
+`<svc>` is a service as in `?MUX` and the layout file: `source;SId;label;kbit/s;protection;slideshow[;codec[;pty[;short]]]` with source `i2s`, `tone:<Hz>` or
+`zmq:<port>`, codec `aac` (default) or `mp2`, pty the programme type 0..31 (0 = none) and short the short label (up to 8 characters of the label
+in the same order; empty or `-` = the label's first 8; a short label that is not made of the label's characters gives `ERR range`). For a `zmq:` service the kbit/s and codec may be `-`
 (from the stream: the stored bitrate of that port, or 96 for a new one, until the stream's own takes over; a ZeroMQ service is always DAB+). Labels may not contain `;` or `|`. The layout commands answer `OK`, or `ERR range` when the result
 would not be a valid layout (more than 864 CU, a SId or port taken twice, a second service encoded on the Pluto, a bitrate that does not suit the
 codec or protection), `ERR nolocal` when there is no service encoded on the Pluto. A ZeroMQ service keeps the bitrate its sender uses. Everything is
@@ -231,7 +233,7 @@ change, not at every resync.
 | `DTN <Hz>` | 0 … 10000; `0` | test tone (left Hz, right 1.5 × Hz, −12 dBFS) instead of the I2S input; `0` = I2S |
 | `?DAB` | | `m=FM br=96 cod=aac` (FM: the layout's bitrate and codec of the service encoded on the Pluto; only `m=FM` when there is none), or `m=DAB br=96 cod=aac src=i2s run=1 rs=0 fifo=7712 uf=0 rst=0 aud=11600 ppm=+12 sil=0 cpu=31`: `run` program running, `rs` restarts by the daemon, `fifo` OFDM FIFO words (~7700 = full), `uf` underflows, `rst` OFDM restarts, `aud` audio buffer (samples), `ppm` the clock correction toward the I2S source, `sil` super frames sent silent (no audio), `cpu` % of one core; with the slideshow on for the service encoded here also `sls=<slides>/<current>/<1 while being sent>` (the slides are uploaded through the web interface, /mnt/jffs2/sls) |
 
-In DAB mode label changes (`DSV`, `DEN`, the web interface) take effect at once. Everything else (`DBR`, `DCO`, `DSI`, services added or removed, protection) goes through a multiplex reconfiguration as receivers
+In DAB mode label changes (`DSV`, `DSH`, `DEN`, the web interface) take effect at once. Everything else (`DBR`, `DCO`, `DSI`, services added or removed, protection) goes through a multiplex reconfiguration as receivers
 expect it (EN 300 401 6.5): it is announced in the FIC (FIG 0/0 change flags and occurrence, the next sub-channel/service
 organisation with C/N = next) and takes effect 3 s later at a super frame boundary; receivers follow without retuning, with
 a short gap in the audio at the switch. One change at a time: a value sent while one is pending is taken up after it (only
