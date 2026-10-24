@@ -342,7 +342,7 @@ static void *ofdm_thread(void *arg){
     const float scale = (float)(OUT_RMS * 32768.0 / 15.1);
     double t0 = 0.0;
     unsigned long long written = 0;
-    int started = 0;
+    int started = 0, rebased = 0;
     while (!g_stop){
         if (atomic_load(&cq_w) == atomic_load(&cq_r)){
             usleep(2000);
@@ -379,9 +379,15 @@ static void *ofdm_thread(void *arg){
             written += DRME_NSYM;
             atomic_fetch_add(&g_ofdm_symbols, 1);
             // how far ahead of real time the signal is (negative: the DMA has starved)
-            const double lead = (double)written / DRME_FS - (now_s() - t0);
+            double lead = (double)written / DRME_FS - (now_s() - t0);
+            if (!rebased && written > (unsigned long long)DRME_FS * 2){
+                // the start of iio_writedev can take seconds on a busy board: from here the DMA is the clock, so measure from now
+                if (lead < 0.06) t0 = now_s() - (double)written / DRME_FS + 0.06;
+                rebased = 1;
+                lead = (double)written / DRME_FS - (now_s() - t0);
+            }
             atomic_store(&g_lead_ms, (int)(lead * 1000));
-            if (lead < 0 && written > (unsigned long long)DRME_FS * 2) atomic_fetch_add(&st_underflow, 1);
+            if (rebased && lead < -0.1) atomic_fetch_add(&st_underflow, 1);
         }
         atomic_fetch_add(&cq_r, 1);
         atomic_fetch_add(&st_sf, 1);
