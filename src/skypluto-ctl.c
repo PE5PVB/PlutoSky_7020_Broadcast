@@ -3004,6 +3004,17 @@ static void handle(char *line){
             }
             return;
         }
+        // ?MXH: the short labels of all services in the order of ?MUX, one entry per service separated by ';', an empty
+        // entry for an automatic one (mh=;MPB R1: two services, the first automatic)
+        if (!strcmp(cmd, "?MXH")){
+            char rb3[100];
+            int n = snprintf(rb3, sizeof rb3, "mh=");
+            for (int i = 0; i < dmux.n; i++)
+                n += snprintf(rb3 + n, sizeof rb3 - (size_t)n, "%s%s", i ? ";" : "", dmux.s[i].sname);
+            snprintf(rb3 + n, sizeof rb3 - (size_t)n, "\n");
+            tx_str(rb3);
+            return;
+        }
         if (!strcmp(cmd, "?MUX")){
             static const char *const pr[9] = { "", "1A", "2A", "3A", "4A", "1B", "2B", "3B", "4B" };
             static char rb[900];
