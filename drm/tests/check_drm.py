@@ -220,7 +220,8 @@ def decode_block(cells, nu_hint, levels, rates, fac):
 
 def main():
     sig = np.fromfile(sys.argv[1], np.complex64)
-    pay = np.fromfile(sys.argv[2], np.uint8)
+    pay = np.fromfile(sys.argv[2], np.uint8) if sys.argv[2] != '-' else None   # '-': no reference payload (a capture)
+    outf = open(sys.argv[6], 'wb') if len(sys.argv) > 6 else None            # the decoded logical frames
     qam = int(sys.argv[3]) if len(sys.argv) > 3 else 4
     prot = int(sys.argv[4]) if len(sys.argv) > 4 else 3
     sdc_mode = int(sys.argv[5]) if len(sys.argv) > 5 else 0
@@ -320,8 +321,13 @@ def main():
         x = decode_block(z, L, levels, rates, False)
         bits = x ^ prbs(L)
         by = np.packbits(bits[:pb * 8])
-        want = pay[n * pb:(n + 1) * pb]
+        if outf:
+            outf.write(by.tobytes())
         nfr_tot += 1
+        if pay is None:
+            nfr_ok += 1
+            continue
+        want = pay[n * pb:(n + 1) * pb]
         if len(want) == pb and np.array_equal(by, want):
             nfr_ok += 1
         else:
