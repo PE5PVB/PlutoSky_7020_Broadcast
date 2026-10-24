@@ -47,6 +47,9 @@ module skypluto_wfm_exciter #(
     input  wire                 dac_enable_i0,
     output wire signed [OUT_W-1:0] i_out,
     output wire signed [OUT_W-1:0] q_out,
+    // I/Q from the DMA path (axi_dmac -> tx_upack -> tx_fir_interpolator), used when CTRL DAB bit 4 is set (DRM+: the ARM computes the signal)
+    input  wire signed [OUT_W-1:0] dma_i,
+    input  wire signed [OUT_W-1:0] dma_q,
     // AXI4-Lite control (s_axi_aclk = sys_cpu_clk)
     input  wire                 s_axi_aclk,
     input  wire                 s_axi_aresetn,
@@ -132,7 +135,7 @@ module skypluto_wfm_exciter #(
     wire signed [QC_W-1:0] qg_axi, qs_axi;
     wire        [2:0]      chf_axi;
     wire imp_en_axi; wire [23:0] imp_thr_axi; wire [31:0] st_imp_stamp_a, st_imp_count_a; wire [31:0] st_fmt_a;
-    wire [3:0] dab_ctrl_a; wire dab_wr_a, aud_rd_a, pw_full; wire [31:0] dab_wdata_a, dab_status_a, aud_data_a, aud_count_a;
+    wire [4:0] dab_ctrl_a; wire dab_wr_a, aud_rd_a, pw_full; wire [31:0] dab_wdata_a, dab_status_a, aud_data_a, aud_count_a;
     wire mask_en_a, mask_clr_a, mthr_we_a; wire [31:0] mthr_data_a, st_mlim_a, st_mstat_a, st_mdbg_a;
     skypluto_axi_regs #(.PHASE_W(PHASE_W), .LVL_W(LVL_W), .KDEV_W(KDEV_W), .DC_W(DC_W), .QC_W(QC_W)) u_regs (
         .s_axi_aclk(s_axi_aclk), .s_axi_aresetn(s_axi_aresetn),
@@ -370,7 +373,7 @@ module skypluto_wfm_exciter #(
         w_seq, {8'd0, w_out_q}, {8'd0, w_out_c},                             // 21 = window sequence number, 20 = peak after limiter (q), 19 = peak at modulator input (comp), 20 ms
         sc_dbg_wd, sc_dbg_state, ups_dbg_state,                              // 18 = watchdog {wd_idle,wd_fsm}, 17 = conditioner state, 16 = interp state
         ups_ovf, ups_take, d_hb,                                             // 15 = interp overflow pulses, 14 = samples taken, 13 = l_clk heartbeat
-        32'hB1D00026,                                                        // 12 = build id (identifies the bitstream)
+        32'hB1D00027,                                                        // 12 = build id (identifies the bitstream)
         ups_sat,                {8'd0, d_pk_comp},                           // 11 = FIR saturations, 10 = peak |interp output|
         {8'd0, d_pk_q},         sc_dbg_nz,                                   // 9 = peak |conditioner output|, 8 = x_new != 0 (count)
         sc_dbg_pops,            sc_dbg_pulls,                                // 7 = FIFO pops, 6 = pulls
@@ -384,7 +387,7 @@ module skypluto_wfm_exciter #(
 
     // ---- DAB: control to l_clk, phase words AXI -> l_clk, OFDM, audio bclk -> AXI -----------------------------------------
     // 2-flop synchronizer; the control word is only taken over after two equal samples, so a gain change never shows a torn value
-    (* ASYNC_REG = "TRUE" *) reg [3:0] dab_s0 = 0, dab_sr = 0;  reg [3:0] dab_s1 = 0;
+    (* ASYNC_REG = "TRUE" *) reg [4:0] dab_s0 = 0, dab_sr = 0;  reg [4:0] dab_s1 = 0;
     always @(posedge l_clk) begin dab_s0 <= dab_ctrl_a; dab_sr <= dab_s0; if (dab_s0 == dab_sr) dab_s1 <= dab_s0; end
     wire dab_mode = dab_s1[0], dab_rst = dab_s1[1] | l_rst;
     wire [31:0] pw_data; wire pw_empty; wire [8:0] pw_cnt, pw_wpos;
@@ -402,7 +405,9 @@ module skypluto_wfm_exciter #(
         .dbg_x_valid(), .dbg_x_re(), .dbg_x_im()
     );
     // DAB gain 2^dab_s1[3:2] with saturation (the OFDM output peaks around -11 dBFS, rms -22 dBFS)
-    wire signed [OUT_W+6:0] dgi = $signed(dab_i) <<< dab_s1[3:2], dgq = $signed(dab_q) <<< dab_s1[3:2];
+    // DRM+ (control bit 4): the I/Q comes from the DMA path instead of the OFDM block; the same gain, level, correction and DC follow
+    wire signed [OUT_W-1:0] src_i = dab_s1[4] ? dma_i : dab_i, src_q = dab_s1[4] ? dma_q : dab_q;
+    wire signed [OUT_W+6:0] dgi = $signed(src_i) <<< dab_s1[3:2], dgq = $signed(src_q) <<< dab_s1[3:2];
     localparam signed [OUT_W+6:0] DMAX = (1 <<< (OUT_W-1)) - 1, DMIN = -(1 <<< (OUT_W-1));
     reg signed [OUT_W-1:0] dab_gi = 0, dab_gq = 0;
     always @(posedge l_clk) begin

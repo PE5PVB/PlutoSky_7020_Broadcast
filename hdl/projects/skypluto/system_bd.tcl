@@ -396,6 +396,10 @@ ad_connect axi_ad9361/dac_data_i0 wfm/i_out
 ad_connect axi_ad9361/dac_enable_q0 tx_fir_interpolator/dac_enable_1
 ad_connect axi_ad9361/dac_valid_q0 tx_fir_interpolator/dac_valid_1
 ad_connect axi_ad9361/dac_data_q0 wfm/q_out
+# DRM+: the ARM streams I/Q through the stock DMA path (axi_dmac -> tx_upack -> tx_fir_interpolator, which passes the data on at the
+# 3.072 MS/s sample rate); the exciter takes it instead of its OFDM block when 0x64 bit 4 is set
+ad_connect tx_fir_interpolator/data_out_0 wfm/dma_i
+ad_connect tx_fir_interpolator/data_out_1 wfm/dma_q
 
 ad_connect  axi_ad9361/l_clk tx_upack/clk
 ad_connect  axi_ad9361/rst tx_upack/reset

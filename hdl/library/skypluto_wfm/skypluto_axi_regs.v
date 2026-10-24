@@ -108,7 +108,7 @@ module skypluto_axi_regs #(
     input  wire        [31:0]       st_fmt,           // I2S format (slot length, word width)
     output wire        [4:0]        dbg_sel,          // diagnostics: which word (0..31) is read at 0x3C
     // DAB (0x64 control, 0x68 phase words / status, 0x6C audio sample (read pops), 0x70 audio count)
-    output wire        [3:0]        dab_ctrl,         // [0] DAB mode (instead of FM), [1] DAB reset, [3:2] DAB gain 2^n (saturating)
+    output wire        [4:0]        dab_ctrl,         // [0] DAB mode (instead of FM), [1] DAB reset, [3:2] DAB gain 2^n (saturating), [4] I/Q from the DMA instead of the OFDM block (DRM+)
     output reg                      dab_wr = 1'b0,    // pulse: one phase word written to 0x68
     output reg         [31:0]       dab_wdata = 32'd0,
     input  wire        [31:0]       dab_status,       // [13:0] OFDM FIFO level, [16] underflow, [17] CDC FIFO full
@@ -152,7 +152,7 @@ module skypluto_axi_regs #(
     assign imp_en        = reg_impctrl[0];
     assign imp_thr       = reg_impthr[23:0];
     assign i2s_ctrl      = reg_i2sctrl[15:0];
-    assign dab_ctrl      = reg_dab[3:0];
+    assign dab_ctrl      = reg_dab[4:0];
     assign mask_en       = reg_mask[0];
 
     // ---- write channel ---------------------------------------------------------------------------------------------------------------

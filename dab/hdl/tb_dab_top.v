@@ -44,7 +44,7 @@ module tb_dab_top;
     skypluto_wfm_exciter #(.LUT_FILE("../../hdl/library/skypluto_wfm/data/sine_lut.mem")) dut (
         .l_clk(l_clk), .l_clk_resetn(rstn),
         .i2s_in_bclk(bclk_p), .i2s_in_lrclk(lr), .i2s_in_data(sd_p),
-        .dac_enable_i0(1'b1), .i_out(i_out), .q_out(q_out),
+        .dac_enable_i0(1'b1), .i_out(i_out), .q_out(q_out), .dma_i(16'sd0), .dma_q(16'sd0),
         .s_axi_aclk(s_clk), .s_axi_aresetn(rstn),
         .s_axi_awaddr(awaddr), .s_axi_awvalid(awvalid), .s_axi_awready(awready),
         .s_axi_wdata(wdata), .s_axi_wstrb(4'hF), .s_axi_wvalid(wvalid), .s_axi_wready(wready),

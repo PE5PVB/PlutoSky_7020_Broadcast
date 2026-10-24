@@ -50,7 +50,7 @@ module tb_mask_top;
     skypluto_wfm_exciter dut (
         .l_clk(l_clk), .l_clk_resetn(rstn),
         .i2s_in_bclk(bclk), .i2s_in_lrclk(lr), .i2s_in_data(sd),
-        .dac_enable_i0(1'b1), .i_out(i_out), .q_out(q_out),
+        .dac_enable_i0(1'b1), .i_out(i_out), .q_out(q_out), .dma_i(16'sd0), .dma_q(16'sd0),
         .s_axi_aclk(s_clk), .s_axi_aresetn(rstn),
         .s_axi_awaddr(7'd0), .s_axi_awvalid(1'b0), .s_axi_awready(awr),
         .s_axi_wdata(32'd0), .s_axi_wstrb(4'd0), .s_axi_wvalid(1'b0), .s_axi_wready(wr_),
