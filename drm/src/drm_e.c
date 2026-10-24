@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 #define PI 3.14159265358979323846
 
@@ -446,46 +449,91 @@ void drm_e_cells(drm_e *e, const uint8_t *const logical[4], drm_cf (*cells)[DRME
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// OFDM: 6912-point inverse DFT (2^8 x 3^3) of the 213 carriers, the guard interval is the end of the useful part
+// OFDM: the 6912-point inverse DFT of the 213 carriers (6912 = 27 x 256) as 27 inverse DFTs of 256 points. With n = 27 b + a:
+//   x[27 b + a] = sum_r d_a[r] e^{+j 2 pi r b / 256},  d_a[k mod 256] = c_k e^{+j 2 pi k a / 6912}
+// (the carriers -106..106 are less than 256 apart, so every residue r holds at most one carrier). The 27 transforms run side by
+// side: the data is laid out [r][a] (a padded to 28 = 7 vectors of 4) so that every butterfly works on all of them at once with
+// one twiddle factor, which the compiler turns into NEON. The guard interval is the end of the useful part.
 
-static drm_cf g_tw[DRME_NU];
-static void fft_rec(const drm_cf *in, drm_cf *out, int n, int stride){
-    if (n == 1){ out[0] = in[0]; return; }
-    const int r = (n % 2 == 0) ? 2 : 3, m = n / r;
-    for (int q = 0; q < r; q++) fft_rec(in + q * stride, out + q * m, m, stride * r);
-    const int tws = DRME_NU / n;                           // W_n^j = tw[j * tws]
-    for (int k = 0; k < m; k++){
-        drm_cf t[3];
-        for (int q = 0; q < r; q++){
-            const drm_cf w = g_tw[(q * k * tws) % DRME_NU], x = out[q * m + k];
-            t[q].re = x.re * w.re - x.im * w.im;
-            t[q].im = x.re * w.im + x.im * w.re;
-        }
-        for (int j = 0; j < r; j++){
-            drm_cf s = t[0];
-            for (int q = 1; q < r; q++){
-                const drm_cf w = g_tw[(((q * j * m) % n) * tws) % DRME_NU];
-                s.re += t[q].re * w.re - t[q].im * w.im;
-                s.im += t[q].re * w.im + t[q].im * w.re;
-            }
-            out[j * m + k] = s;
-        }
+#define NG8 8              // lanes per group: 256 rows x 8 lanes x (re, im) x 4 bytes = 16 kB stays in the first-level cache
+#define NGRP 4             // 4 groups of 8 lanes carry the 27 transforms (32 lanes)
+
+static float g_twr[128], g_twi[128];
+static float g_tkr[DRME_NK][NGRP * NG8] __attribute__((aligned(16))), g_tki[DRME_NK][NGRP * NG8] __attribute__((aligned(16)));
+static unsigned char g_rev256[256];
+static float g_dre[256][NG8] __attribute__((aligned(16))), g_dim[256][NG8] __attribute__((aligned(16)));
+
+static void ofdm_init(void){
+    static int init;
+    if (init) return;
+    for (int i = 0; i < 128; i++){
+        g_twr[i] = (float)cos(2.0 * PI * i / 256);
+        g_twi[i] = (float)sin(2.0 * PI * i / 256);
     }
+    for (int ki = 0; ki < DRME_NK; ki++)
+        for (int a = 0; a < NGRP * NG8; a++){
+            const double ph = a < 27 ? 2.0 * PI * (double)(((ki + DRME_KMIN) * a) % DRME_NU) / DRME_NU : 0.0;
+            g_tkr[ki][a] = (float)cos(ph);
+            g_tki[ki][a] = (float)sin(ph);
+        }
+    for (int i = 0; i < 256; i++){
+        int r = 0;
+        for (int b = 0; b < 8; b++) r |= ((i >> b) & 1) << (7 - b);
+        g_rev256[i] = (unsigned char)r;
+    }
+    init = 1;
+}
+
+static inline void bfly(float *restrict pr, float *restrict pi, float *restrict qr, float *restrict qi, float wr, float wi){
+#ifdef __ARM_NEON
+    const float32x4_t vwr = vdupq_n_f32(wr), vwi = vdupq_n_f32(wi);
+    for (int a = 0; a < NG8; a += 4){
+        const float32x4_t xr = vld1q_f32(qr + a), xi = vld1q_f32(qi + a);
+        const float32x4_t tr = vmlsq_f32(vmulq_f32(xr, vwr), xi, vwi), ti = vmlaq_f32(vmulq_f32(xr, vwi), xi, vwr);
+        const float32x4_t ur = vld1q_f32(pr + a), ui = vld1q_f32(pi + a);
+        vst1q_f32(qr + a, vsubq_f32(ur, tr));
+        vst1q_f32(qi + a, vsubq_f32(ui, ti));
+        vst1q_f32(pr + a, vaddq_f32(ur, tr));
+        vst1q_f32(pi + a, vaddq_f32(ui, ti));
+    }
+#else
+    for (int a = 0; a < NG8; a++){
+        const float tr = qr[a] * wr - qi[a] * wi, ti = qr[a] * wi + qi[a] * wr;
+        qr[a] = pr[a] - tr;
+        qi[a] = pi[a] - ti;
+        pr[a] += tr;
+        pi[a] += ti;
+    }
+#endif
 }
 
 void drm_e_ofdm(const drm_cf *cells, drm_cf *out){
-    static int init;
-    static drm_cf spec[DRME_NU], tmp[DRME_NU];
-    if (!init){
-        for (int i = 0; i < DRME_NU; i++){
-            g_tw[i].re = (float)cos(2.0 * PI * i / DRME_NU);
-            g_tw[i].im = (float)sin(2.0 * PI * i / DRME_NU);
+    static drm_cf tmp[DRME_NU];
+    ofdm_init();
+    for (int g = 0; g < NGRP; g++){
+        memset(g_dre, 0, sizeof g_dre);
+        memset(g_dim, 0, sizeof g_dim);
+        for (int ki = 0; ki < DRME_NK; ki++){
+            const float cr = cells[ki].re, ci = cells[ki].im;
+            const int row = g_rev256[(ki + DRME_KMIN) & 255];
+            const float *wr = &g_tkr[ki][g * NG8], *wi = &g_tki[ki][g * NG8];
+            for (int a = 0; a < NG8; a++){
+                g_dre[row][a] = cr * wr[a] - ci * wi[a];
+                g_dim[row][a] = cr * wi[a] + ci * wr[a];
+            }
         }
-        init = 1;
+        for (int len = 2; len <= 256; len <<= 1){
+            const int half = len >> 1, step = 256 / len;
+            for (int s2 = 0; s2 < 256; s2 += len)
+                for (int k = 0; k < half; k++)
+                    bfly(g_dre[s2 + k], g_dim[s2 + k], g_dre[s2 + k + half], g_dim[s2 + k + half], g_twr[k * step], g_twi[k * step]);
+        }
+        for (int b = 0; b < 256; b++)
+            for (int a = 0; a < NG8 && g * NG8 + a < 27; a++){
+                tmp[27 * b + g * NG8 + a].re = g_dre[b][a];
+                tmp[27 * b + g * NG8 + a].im = g_dim[b][a];
+            }
     }
-    memset(spec, 0, sizeof spec);
-    for (int ki = 0; ki < DRME_NK; ki++) spec[pmod(ki + DRME_KMIN, DRME_NU)] = cells[ki];
-    fft_rec(spec, tmp, DRME_NU, 1);
     memcpy(out, tmp + DRME_NU - DRME_NG, DRME_NG * sizeof *out);
     memcpy(out + DRME_NG, tmp, DRME_NU * sizeof *out);
 }

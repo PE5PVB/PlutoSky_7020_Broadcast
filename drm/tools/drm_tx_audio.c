@@ -7,6 +7,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+static double now_s(void){
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec * 1e-9;
+}
 
 int main(int argc, char **argv){
     if (argc < 3){
@@ -28,29 +35,40 @@ int main(int argc, char **argv){
     uint8_t *sf[2], *lf[4];
     for (int i = 0; i < 2; i++) sf[i] = malloc((size_t)2 * pb);
     int nsf = 0;
+    double t_audio = 0, t_cells = 0, t_ofdm = 0, t_write = 0;
     const float scale = 0.25f / 14.6f;
     for (;;){
         int got = 1;
         for (int i = 0; i < 2 && got; i++) got = fread(pcm[i], sizeof(float), DRMA_FRAMES * DRMA_SAMPLES * 2, fi) == DRMA_FRAMES * DRMA_SAMPLES * 2;
         if (!got) break;
+        double t0 = now_s();
         for (int i = 0; i < 2; i++){
             if (drm_audio_superframe(au, pcm[i], sf[i]) != 0){ fprintf(stderr, "audio super frame failed\n"); return 1; }
             lf[2 * i] = sf[i];
             lf[2 * i + 1] = sf[i] + pb;
         }
         if (fl) for (int i = 0; i < 4; i++) fwrite(lf[i], 1, (size_t)pb, fl);
+        double t1 = now_s();
         drm_e_cells(e, (const uint8_t *const *)lf, cells);
+        double t2 = now_s();
         for (int s = 0; s < DRME_SYMS; s++){
+            double ta = now_s();
             drm_e_ofdm(cells[s], sym);
+            t_ofdm += now_s() - ta;
             for (int i = 0; i < DRME_NSYM; i++){
                 float v[2] = { sym[i].re * scale, sym[i].im * scale };
                 fwrite(v, sizeof v[0], 2, fo);
             }
         }
+        t_audio += t1 - t0;
+        t_cells += t2 - t1;
+        t_write += now_s() - t2;
         nsf++;
     }
     fclose(fo);
     if (fl) fclose(fl);
     fprintf(stderr, "%d super frames (%.1f s), %d bytes per logical frame\n", nsf, nsf * 0.4, pb);
+    fprintf(stderr, "time: audio encoder %.2f s, channel coding %.2f s, OFDM %.2f s, OFDM and file writes %.2f s, for %.1f s of signal\n",
+            t_audio, t_cells, t_ofdm, t_write, nsf * 0.4);
     return 0;
 }
