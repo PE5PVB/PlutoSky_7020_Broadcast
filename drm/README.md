@@ -25,6 +25,10 @@ bit-exact for 4-QAM protection 0..3 and 16-QAM protection 0..3 and both SDC mode
 transmitter but is written by the same reading of the standard: a real receiver is still needed to rule out a common
 misreading.
 
-Not yet: the audio (the AAC audio super frame with the error-robust bit order of clause 5.4, the CRC bits and the frame borders),
-the SDC entities for it beyond the minimum, the spectrum mask, a real-time version (ARM) and the path to the AD9361 (the stock DMA
-route needs a multiplexer in the FPGA).
+Status: the audio super frame, the SDC audio entity, the FPGA path (bitstream B1D00027, I/Q from the stock DMA path) and a
+real-time program (`app/skypluto_drm.c`, started by the daemon with `M DRM`) exist. On the Pluto the program runs in real time
+(about 0.4 s of CPU per 0.4 s super frame, no underflows). Received over the air through the TX1 -> RX2 coupler (capture at
+3.072 MS/s, guard-interval timing, frame sync on the time references, pilot equalisation), the FAC and SDC of every frame pass
+their CRC and the audio super frames decode without errors in a DRM-capable faad2 (test tool only).
+
+Not yet: a check with a real DRM receiver, the spectrum mask, mono audio, and a menu entry in the encoder.
