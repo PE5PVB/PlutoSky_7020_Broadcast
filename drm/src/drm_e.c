@@ -458,18 +458,15 @@ void drm_e_cells(drm_e *e, const uint8_t *const logical[4], drm_cf (*cells)[DRME
 #define NG8 8              // lanes per group: 256 rows x 8 lanes x (re, im) x 4 bytes = 16 kB stays in the first-level cache
 #define NGRP 4             // 4 groups of 8 lanes carry the 27 transforms (32 lanes)
 
-static float g_twr[128], g_twi[128];
 static float g_tkr[DRME_NK][NGRP * NG8] __attribute__((aligned(16))), g_tki[DRME_NK][NGRP * NG8] __attribute__((aligned(16)));
-static unsigned char g_rev256[256];
+static unsigned char g_rev4[256];          // base-4 digit reversal of 0..255 (the input order of the radix-4 transform)
+static float g_t1r[4][64], g_t1i[4][64];  // radix-4 twiddles W_L^k, W_L^2k, W_L^3k per stage (k < L/4 <= 64)
 static float g_dre[256][NG8] __attribute__((aligned(16))), g_dim[256][NG8] __attribute__((aligned(16)));
+static float g_w1r[4][64], g_w1i[4][64], g_w2r[4][64], g_w2i[4][64], g_w3r[4][64], g_w3i[4][64];
 
 static void ofdm_init(void){
     static int init;
     if (init) return;
-    for (int i = 0; i < 128; i++){
-        g_twr[i] = (float)cos(2.0 * PI * i / 256);
-        g_twi[i] = (float)sin(2.0 * PI * i / 256);
-    }
     for (int ki = 0; ki < DRME_NK; ki++)
         for (int a = 0; a < NGRP * NG8; a++){
             const double ph = a < 27 ? 2.0 * PI * (double)(((ki + DRME_KMIN) * a) % DRME_NU) / DRME_NU : 0.0;
@@ -478,31 +475,67 @@ static void ofdm_init(void){
         }
     for (int i = 0; i < 256; i++){
         int r = 0;
-        for (int b = 0; b < 8; b++) r |= ((i >> b) & 1) << (7 - b);
-        g_rev256[i] = (unsigned char)r;
+        for (int d = 0; d < 4; d++) r |= ((i >> (2 * d)) & 3) << (2 * (3 - d));
+        g_rev4[i] = (unsigned char)r;
     }
+    for (int st = 0; st < 4; st++){
+        const int L = 4 << (2 * st), q = L / 4;      // 4, 16, 64, 256
+        for (int k = 0; k < q; k++){
+            g_w1r[st][k] = (float)cos(2.0 * PI * k / L);
+            g_w1i[st][k] = (float)sin(2.0 * PI * k / L);
+            g_w2r[st][k] = (float)cos(2.0 * PI * 2 * k / L);
+            g_w2i[st][k] = (float)sin(2.0 * PI * 2 * k / L);
+            g_w3r[st][k] = (float)cos(2.0 * PI * 3 * k / L);
+            g_w3i[st][k] = (float)sin(2.0 * PI * 3 * k / L);
+        }
+    }
+    (void)g_t1r;
+    (void)g_t1i;
     init = 1;
 }
 
-static inline void bfly(float *restrict pr, float *restrict pi, float *restrict qr, float *restrict qi, float wr, float wi){
+// radix-4 butterfly (positive exponent) on the 8 lanes of four rows: a1..a3 get the twiddles first
+static inline void bfly4(float *restrict r0, float *restrict i0, float *restrict r1, float *restrict i1, float *restrict r2,
+                         float *restrict i2, float *restrict r3, float *restrict i3, float w1r, float w1i, float w2r, float w2i, float w3r,
+                         float w3i){
 #ifdef __ARM_NEON
-    const float32x4_t vwr = vdupq_n_f32(wr), vwi = vdupq_n_f32(wi);
+    const float32x4_t c1r = vdupq_n_f32(w1r), c1i = vdupq_n_f32(w1i), c2r = vdupq_n_f32(w2r), c2i = vdupq_n_f32(w2i),
+                      c3r = vdupq_n_f32(w3r), c3i = vdupq_n_f32(w3i);
     for (int a = 0; a < NG8; a += 4){
-        const float32x4_t xr = vld1q_f32(qr + a), xi = vld1q_f32(qi + a);
-        const float32x4_t tr = vmlsq_f32(vmulq_f32(xr, vwr), xi, vwi), ti = vmlaq_f32(vmulq_f32(xr, vwi), xi, vwr);
-        const float32x4_t ur = vld1q_f32(pr + a), ui = vld1q_f32(pi + a);
-        vst1q_f32(qr + a, vsubq_f32(ur, tr));
-        vst1q_f32(qi + a, vsubq_f32(ui, ti));
-        vst1q_f32(pr + a, vaddq_f32(ur, tr));
-        vst1q_f32(pi + a, vaddq_f32(ui, ti));
+        const float32x4_t x0r = vld1q_f32(r0 + a), x0i = vld1q_f32(i0 + a);
+        float32x4_t x1r = vld1q_f32(r1 + a), x1i = vld1q_f32(i1 + a), x2r = vld1q_f32(r2 + a), x2i = vld1q_f32(i2 + a),
+                    x3r = vld1q_f32(r3 + a), x3i = vld1q_f32(i3 + a);
+        float32x4_t t;
+        t = vmlsq_f32(vmulq_f32(x1r, c1r), x1i, c1i); x1i = vmlaq_f32(vmulq_f32(x1r, c1i), x1i, c1r); x1r = t;
+        t = vmlsq_f32(vmulq_f32(x2r, c2r), x2i, c2i); x2i = vmlaq_f32(vmulq_f32(x2r, c2i), x2i, c2r); x2r = t;
+        t = vmlsq_f32(vmulq_f32(x3r, c3r), x3i, c3i); x3i = vmlaq_f32(vmulq_f32(x3r, c3i), x3i, c3r); x3r = t;
+        const float32x4_t s02r = vaddq_f32(x0r, x2r), s02i = vaddq_f32(x0i, x2i), d02r = vsubq_f32(x0r, x2r), d02i = vsubq_f32(x0i, x2i);
+        const float32x4_t s13r = vaddq_f32(x1r, x3r), s13i = vaddq_f32(x1i, x3i), d13r = vsubq_f32(x1r, x3r), d13i = vsubq_f32(x1i, x3i);
+        vst1q_f32(r0 + a, vaddq_f32(s02r, s13r));
+        vst1q_f32(i0 + a, vaddq_f32(s02i, s13i));
+        vst1q_f32(r1 + a, vsubq_f32(d02r, d13i));     // a0 + j a1 - a2 - j a3
+        vst1q_f32(i1 + a, vaddq_f32(d02i, d13r));
+        vst1q_f32(r2 + a, vsubq_f32(s02r, s13r));
+        vst1q_f32(i2 + a, vsubq_f32(s02i, s13i));
+        vst1q_f32(r3 + a, vaddq_f32(d02r, d13i));     // a0 - j a1 - a2 + j a3
+        vst1q_f32(i3 + a, vsubq_f32(d02i, d13r));
     }
 #else
     for (int a = 0; a < NG8; a++){
-        const float tr = qr[a] * wr - qi[a] * wi, ti = qr[a] * wi + qi[a] * wr;
-        qr[a] = pr[a] - tr;
-        qi[a] = pi[a] - ti;
-        pr[a] += tr;
-        pi[a] += ti;
+        const float x0r = r0[a], x0i = i0[a];
+        const float x1r = r1[a] * w1r - i1[a] * w1i, x1i = r1[a] * w1i + i1[a] * w1r;
+        const float x2r = r2[a] * w2r - i2[a] * w2i, x2i = r2[a] * w2i + i2[a] * w2r;
+        const float x3r = r3[a] * w3r - i3[a] * w3i, x3i = r3[a] * w3i + i3[a] * w3r;
+        const float s02r = x0r + x2r, s02i = x0i + x2i, d02r = x0r - x2r, d02i = x0i - x2i;
+        const float s13r = x1r + x3r, s13i = x1i + x3i, d13r = x1r - x3r, d13i = x1i - x3i;
+        r0[a] = s02r + s13r;
+        i0[a] = s02i + s13i;
+        r1[a] = d02r - d13i;
+        i1[a] = d02i + d13r;
+        r2[a] = s02r - s13r;
+        i2[a] = s02i - s13i;
+        r3[a] = d02r + d13i;
+        i3[a] = d02i - d13r;
     }
 #endif
 }
@@ -515,18 +548,21 @@ void drm_e_ofdm(const drm_cf *cells, drm_cf *out){
         memset(g_dim, 0, sizeof g_dim);
         for (int ki = 0; ki < DRME_NK; ki++){
             const float cr = cells[ki].re, ci = cells[ki].im;
-            const int row = g_rev256[(ki + DRME_KMIN) & 255];
+            const int row = g_rev4[(ki + DRME_KMIN) & 255];
             const float *wr = &g_tkr[ki][g * NG8], *wi = &g_tki[ki][g * NG8];
             for (int a = 0; a < NG8; a++){
                 g_dre[row][a] = cr * wr[a] - ci * wi[a];
                 g_dim[row][a] = cr * wi[a] + ci * wr[a];
             }
         }
-        for (int len = 2; len <= 256; len <<= 1){
-            const int half = len >> 1, step = 256 / len;
-            for (int s2 = 0; s2 < 256; s2 += len)
-                for (int k = 0; k < half; k++)
-                    bfly(g_dre[s2 + k], g_dim[s2 + k], g_dre[s2 + k + half], g_dim[s2 + k + half], g_twr[k * step], g_twi[k * step]);
+        for (int st = 0; st < 4; st++){
+            const int L = 4 << (2 * st), q = L / 4;
+            for (int blk = 0; blk < 256; blk += L)
+                for (int k = 0; k < q; k++){
+                    const int i0 = blk + k;
+                    bfly4(g_dre[i0], g_dim[i0], g_dre[i0 + q], g_dim[i0 + q], g_dre[i0 + 2 * q], g_dim[i0 + 2 * q], g_dre[i0 + 3 * q],
+                          g_dim[i0 + 3 * q], g_w1r[st][k], g_w1i[st][k], g_w2r[st][k], g_w2i[st][k], g_w3r[st][k], g_w3i[st][k]);
+                }
         }
         for (int b = 0; b < 256; b++)
             for (int a = 0; a < NG8 && g * NG8 + a < 27; a++){

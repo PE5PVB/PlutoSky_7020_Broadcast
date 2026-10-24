@@ -2396,6 +2396,9 @@ static void set_level(double dbm){
 #define DAB_TB_KHZ 3000
 // dab_tone: test tone in Hz for the service encoded here (0 = its own source)
 static int has_dab = 0, dab_restarts = 0, dab_tone = 0;
+// DRM+ (bitstream B1D00027 and later): the same program slot runs skypluto-drm instead of skypluto-dab (dab_drm), 70..174 MHz
+#define DRM_BIN    "/mnt/jffs2/skypluto-drm"
+static int has_drm = 0, dab_drm = 0, dab_run_drm = 0;
 static mux_conf dmux;  // the layout (as in DAB_MUX)
 static pid_t dab_pid = -1;
 static double dab_next = 0.0;  // earliest (re)start of the program
@@ -2813,6 +2816,20 @@ static void dab_start(void){
             dup2(lf, 2);
             close(lf);
         }
+        if (dab_drm){
+            // the service encoded here: its label and identifier (24 bit, 0xE0 in front)
+            const int li = mux_local(&dmux);
+            char sid[12], bw[12];
+            snprintf(sid, sizeof sid, "%06X", 0xE00000u | (li >= 0 ? dmux.s[li].sid & 0xFFFFu : 0x8F01u));
+            snprintf(bw, sizeof bw, "%d", 15000);
+            if (dab_tone)
+                execl(DRM_BIN, DRM_BIN, "-v", "-S", DAB_STATUS, "-s", li >= 0 ? dmux.s[li].label : "PlutoSky", "-i", sid, "-b", bw, "-T",
+                      tone, (char *)NULL);
+            else
+                execl(DRM_BIN, DRM_BIN, "-v", "-S", DAB_STATUS, "-s", li >= 0 ? dmux.s[li].label : "PlutoSky", "-i", sid, "-b", bw,
+                      (char *)NULL);
+            _exit(127);
+        }
         execl(DAB_BIN, DAB_BIN, "-v", "-m", DAB_MUX, "-t", DAB_DLS, "-P", DAB_SLS, "-E", EPG_DIR, "-S", DAB_STATUS, "-T", tone,
               (char *)NULL);
         _exit(127);
@@ -2822,6 +2839,7 @@ static void dab_start(void){
         return;
     }
     dab_pid = p;
+    dab_run_drm = dab_drm;
     fprintf(stderr, "   -> DAB started (%d services, %d CU, \"%s\"%s)\n", dmux.n, mux_cu_total(&dmux), dmux.label,
             dab_tone ? ", test tone" : "");
     fflush(stderr);
@@ -2838,6 +2856,12 @@ static void dab_stop(void){
         waitpid(dab_pid, &st, 0);
     }
     dab_pid = -1;
+    if (dab_run_drm){  // skypluto-drm gives the DMA its cyclic buffer of zeros back itself; after a kill it is done here
+        dab_run_drm = 0;
+        if (system("pkill -f 'iio_writedev.*cf-ad9361-dds-core-lpc' 2>/dev/null; nohup sh -c \"iio_writedev -c -b 8192 "
+                   "'cf-ad9361-dds-core-lpc' voltage0 voltage1 < /dev/zero\" >/tmp/wfm_tx.log 2>&1 &") != 0)
+            fprintf(stderr, "   !! the TX buffer could not be restarted\n");
+    }
     if (dab_mode)
         wr(0x64, 0x3);  // a restart: no output until the program runs again
     else {              // the exciter in FM, also when the program was killed
@@ -2897,6 +2921,20 @@ static unsigned crc8_line(const char *s, const char *end){
     return c;
 }
 // Executes one command line (modified in place). The reply goes through tx_str() to the line's source (see out_fd).
+// While the file /tmp/skypluto.nouart exists (and is less than 10 minutes old) the lines from the UART are ignored: a developer
+// test through the console (DRM+, measurements) is not undone by an encoder that restores what it believes the state should be.
+static int uart_muted(void){
+    static double next = 0.0;
+    static int muted = 0;
+    const double now = mono();
+    if (now >= next){
+        struct stat st;
+        next = now + 1.0;
+        muted = stat("/tmp/skypluto.nouart", &st) == 0 && time(NULL) - st.st_mtime < 600;
+    }
+    return muted;
+}
+
 static void handle(char *line){
     while (*line == ' ' || *line == '\t')
         line++;
@@ -3085,7 +3123,7 @@ static void handle(char *line){
             sl[strcspn(sl, "\r\n")] = 0;
             int li = mux_local(&dmux);
             static char rb[800];
-            snprintf(rb, sizeof rb, "m=DAB br=%d cod=%s src=%s run=%d rs=%d%s%s\n", li >= 0 ? dmux.s[li].kbps : 0,
+            snprintf(rb, sizeof rb, "m=%s br=%d cod=%s src=%s run=%d rs=%d%s%s\n", dab_drm ? "DRM" : "DAB", li >= 0 ? dmux.s[li].kbps : 0,
                      li >= 0 && dmux.s[li].mp2 ? "mp2" : "aac",
                      li < 0                                         ? "none"
                      : (dab_tone || dmux.s[li].src == MUX_SRC_TONE) ? "tone"
@@ -3552,8 +3590,9 @@ static void handle(char *line){
             tx_str("ERR range\n");
             return;
         }
-        // DAB only in Band III: an encoder that knows no M (or forgot it) gets FM
-        if (dab_mode && (hz < 174000000LL || hz > 240000000LL)){
+        // DAB only in Band III, DRM+ from 70 to 174 MHz: an encoder that knows no M (or forgot it) gets FM
+        if (dab_mode && (dab_drm ? (hz < 70000000LL || hz > 174000000LL) : (hz < 174000000LL || hz > 240000000LL))){
+            dab_drm = 0;
             dab_mode = 0;
             dab_stop();
             if (dab_tb_fm > 0)
@@ -4173,6 +4212,7 @@ static void handle(char *line){
             if (dab_mode){
                 dab_mode = 0;
                 dab_stop();
+                dab_drm = 0;
                 if (dab_tb_fm > 0)
                     tb_set_now(dab_tb_fm);
                 alc_reset(ALC_SETTLE);
@@ -4196,11 +4236,20 @@ static void handle(char *line){
                 return;
             }
             // DAB only in Band III: F <channel> first
-            if (!dab_mode && (last_f < 174000000LL || last_f > 240000000LL)){
+            if ((!dab_mode || dab_drm) && (last_f < 174000000LL || last_f > 240000000LL)){
                 tx_str("ERR band\n");
                 return;
             }
             tx_str("OK\n");
+            if (dab_mode && dab_drm){  // from DRM+ to DAB: the other program
+                dab_drm = 0;
+                dab_stop();
+                dab_restarts = 0;
+                dab_next = mono();
+                fprintf(stderr, "   -> DAB mode (from DRM+)\n");
+                fflush(stderr);
+                return;
+            }
             if (dab_mode)
                 return;
             dab_mode = 1;
@@ -4212,6 +4261,46 @@ static void handle(char *line){
             if (tx_bw_khz < DAB_TB_KHZ)
                 tb_set_now(DAB_TB_KHZ);
             fprintf(stderr, "   -> DAB mode\n");
+            fflush(stderr);
+            return;
+        }
+        // M DRM: DRM+ (robustness mode E, 100 kHz) from the same I2S audio; carrier 70..174 MHz (F first), program skypluto-drm.
+        // ERR nobit = bitstream without the DMA source (before B1D00027), ERR nodab = the program is missing.
+        if (!strcmp(arg, "DRM")){
+            if (!has_drm){
+                tx_str("ERR nobit\n");
+                return;
+            }
+            if (access(DRM_BIN, X_OK) != 0){
+                tx_str("ERR nodab\n");
+                return;
+            }
+            if (last_f < 70000000LL || last_f > 174000000LL){
+                tx_str("ERR band\n");
+                return;
+            }
+            tx_str("OK\n");
+            if (dab_mode && dab_drm)
+                return;
+            if (dab_mode){  // from DAB to DRM+
+                dab_drm = 1;
+                dab_stop();
+                dab_restarts = 0;
+                dab_next = mono();
+                fprintf(stderr, "   -> DRM+ mode (from DAB)\n");
+                fflush(stderr);
+                return;
+            }
+            dab_drm = 1;
+            dab_mode = 1;
+            dab_restarts = 0;
+            dab_next = mono();
+            if (m_pid > 0)
+                measure_finish();  // the running mask/ALC measurement assumes FM
+            dab_tb_fm = tx_bw_khz;
+            if (tx_bw_khz < DAB_TB_KHZ)
+                tb_set_now(DAB_TB_KHZ);
+            fprintf(stderr, "   -> DRM+ mode\n");
             fflush(stderr);
             return;
         }
@@ -5407,6 +5496,7 @@ int main(int argc, char **argv){
         has_chf = (id >= 0xB1D0001Du && id <= 0xB1D000FFu) ? 2 : (id == 0xB1D0001Cu) ? 1 : 0;
         has_dab = (id >= 0xB1D0001Eu && id <= 0xB1D000FFu);
         has_mask = (id >= 0xB1D00026u && id <= 0xB1D000FFu);
+        has_drm = (id >= 0xB1D00027u && id <= 0xB1D000FFu);
     }
     if (has_dab){
         dab_mux_load();
@@ -5618,6 +5708,10 @@ int main(int argc, char **argv){
                 continue;
             if (b == '\n'){
                 line[idx] = 0;
+                if (uart_muted()){  // a test through the console: the encoder's lines are not answered for at most 10 minutes
+                    idx = 0;
+                    continue;
+                }
                 char head[12];
                 snprintf(head, sizeof head, "%s", line);
                 double t0 = mono();
