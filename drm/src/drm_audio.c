@@ -30,7 +30,7 @@ void drm_audio_close(drm_audio *a){
 }
 
 int drm_audio_superframe(drm_audio *a, const float *pcm, uint8_t *out){
-    static uint8_t frames[DRMA_FRAMES][1024];
+    static uint8_t frames[DRMA_FRAMES][DRMA_MAXF];
     int len[DRMA_FRAMES];
     uint8_t crc[DRMA_FRAMES];
     const int avail = a->super - DRMA_OVERHEAD;
@@ -39,6 +39,10 @@ int drm_audio_superframe(drm_audio *a, const float *pcm, uint8_t *out){
         const int left = DRMA_FRAMES - f, remaining = avail - used;
         int target = remaining / left, maxb = remaining - (left - 1) * 24; // an empty frame is about 13 bytes
         if (maxb > 900) maxb = 900;
+        if (f < DRMA_FRAMES - 1){ // the borders have 12 bits: the first nine frames together must stay below 4096 bytes
+            const int cap = DRMA_MAXBORDER - used - (DRMA_FRAMES - 2 - f) * 24;
+            if (maxb > cap) maxb = cap;
+        }
         if (target > maxb) target = maxb;
         int n = aacenc_frame_drm(a->enc, pcm + (size_t)f * DRMA_SAMPLES * 2, target, maxb, frames[f], &crc[f]);
         if (n < 0 || n > maxb) return -1;
@@ -46,13 +50,11 @@ int drm_audio_superframe(drm_audio *a, const float *pcm, uint8_t *out){
         used += n;
     }
     // what is left over goes as zero bytes behind the data of the frames (a decoder reads only what the frame itself says)
+    // (all of it behind the last frame, whose end needs no border)
     const int pad = avail - used;
-    for (int f = 0; f < DRMA_FRAMES; f++){
-        const int add = pad / DRMA_FRAMES + (f == DRMA_FRAMES - 1 ? pad % DRMA_FRAMES : 0);
-        if (len[f] + add > 1000) return -1;
-        memset(frames[f] + len[f], 0, (size_t)add);
-        len[f] += add;
-    }
+    if (len[DRMA_FRAMES - 1] + pad > DRMA_MAXF) return -1;
+    memset(frames[DRMA_FRAMES - 1] + len[DRMA_FRAMES - 1], 0, (size_t)pad);
+    len[DRMA_FRAMES - 1] += pad;
     // header: the frame borders (cumulative bytes) of frames 0..8, 12 bits each, then 4 spare bits
     memset(out, 0, (size_t)a->super);
     int bit = 0, border = 0;
@@ -70,7 +72,7 @@ int drm_audio_superframe(drm_audio *a, const float *pcm, uint8_t *out){
     return pos == a->super ? 0 : -1;
 }
 
-int drm_audio_parse(const uint8_t *super, int super_bytes, uint8_t frames[DRMA_FRAMES][1024], int len[DRMA_FRAMES]){
+int drm_audio_parse(const uint8_t *super, int super_bytes, uint8_t frames[DRMA_FRAMES][DRMA_MAXF], int len[DRMA_FRAMES]){
     const int avail = super_bytes - DRMA_OVERHEAD;
     int border[DRMA_FRAMES + 1] = { 0 };
     for (int f = 0; f < DRMA_FRAMES - 1; f++){
@@ -84,7 +86,7 @@ int drm_audio_parse(const uint8_t *super, int super_bytes, uint8_t frames[DRMA_F
     border[DRMA_FRAMES] = avail;
     for (int f = 0; f < DRMA_FRAMES; f++){
         len[f] = border[f + 1] - border[f];
-        if (len[f] < 0 || len[f] > 1000) return -1;
+        if (len[f] < 0 || len[f] > DRMA_MAXF - 1) return -1;
         frames[f][0] = super[DRMA_HEADER + f];
         memcpy(frames[f] + 1, super + DRMA_OVERHEAD + border[f], (size_t)len[f]);
         len[f]++; // the CRC byte in front

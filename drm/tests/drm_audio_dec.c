@@ -29,7 +29,7 @@ int main(int argc, char **argv){
     long nout = 0;
     int errs = 0, nsuper = 0;
     for (long l = first; l + 1 < nl; l += 2){
-        uint8_t frames[DRMA_FRAMES][1024];
+        uint8_t frames[DRMA_FRAMES][DRMA_MAXF];
         int len[DRMA_FRAMES];
         if (drm_audio_parse(lg + (size_t)l * pb, 2 * pb, frames, len) != DRMA_FRAMES){ errs++; continue; }
         for (int f = 0; f < DRMA_FRAMES; f++){

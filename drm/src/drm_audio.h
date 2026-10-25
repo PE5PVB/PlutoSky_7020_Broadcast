@@ -10,6 +10,8 @@
 #define DRMA_SAMPLES  960                      // samples per channel per AAC frame
 #define DRMA_HEADER   14                       // bytes: 9 borders of 12 bits and 4 spare bits
 #define DRMA_OVERHEAD (DRMA_HEADER + DRMA_FRAMES) // header and the CRC bytes
+#define DRMA_MAXF     5000                     // bytes of a frame at most (the last one carries what is left over)
+#define DRMA_MAXBORDER 4095                    // the frame borders have 12 bits
 
 typedef struct drm_audio drm_audio;
 
@@ -19,6 +21,6 @@ void       drm_audio_close(drm_audio *a);
 // pcm: 10 x 960 stereo samples interleaved (+-1.0, 200 ms); out: super_bytes bytes. Returns 0, or -1.
 int        drm_audio_superframe(drm_audio *a, const float *pcm, uint8_t *out);
 // Splits a super frame into its frames (as the decoder gets them: CRC byte first). Returns the number of frames (10) or -1.
-int        drm_audio_parse(const uint8_t *super, int super_bytes, uint8_t frames[DRMA_FRAMES][1024], int len[DRMA_FRAMES]);
+int        drm_audio_parse(const uint8_t *super, int super_bytes, uint8_t frames[DRMA_FRAMES][DRMA_MAXF], int len[DRMA_FRAMES]);
 
 #endif
