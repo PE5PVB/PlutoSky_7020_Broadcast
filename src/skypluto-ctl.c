@@ -2396,7 +2396,7 @@ static void set_level(double dbm){
 #define DAB_TB_KHZ 3000
 // dab_tone: test tone in Hz for the service encoded here (0 = its own source)
 static int has_dab = 0, dab_restarts = 0, dab_tone = 0;
-// DRM+ (bitstream B1D00027 and later): the same program slot runs skypluto-drm instead of skypluto-dab (dab_drm), 70..174 MHz
+// DRM+ (bitstream B1D00027 and later): the same program slot runs skypluto-drm instead of skypluto-dab (dab_drm), 70..6000 MHz
 #define DRM_BIN    "/mnt/jffs2/skypluto-drm"
 static int has_drm = 0, dab_drm = 0, dab_run_drm = 0;
 // DRM+ settings (stored): MSC constellation (4 or 16), protection level 0..3, audio channels (1 or 2), language 0..15
@@ -3650,8 +3650,9 @@ static void handle(char *line){
             tx_str("ERR range\n");
             return;
         }
-        // DAB only in Band III, DRM+ from 70 to 174 MHz: an encoder that knows no M (or forgot it) gets FM
-        if (dab_mode && (dab_drm ? (hz < 70000000LL || hz > 174000000LL) : (hz < 174000000LL || hz > 240000000LL))){
+        // DAB only in Band III, DRM+ anywhere in the range of the AD9361 (70..6000 MHz, already checked): an encoder that knows
+        // no M (or forgot it) gets FM
+        if (dab_mode && !dab_drm && (hz < 174000000LL || hz > 240000000LL)){
             dab_drm = 0;
             dab_mode = 0;
             dab_stop();
@@ -4324,7 +4325,7 @@ static void handle(char *line){
             fflush(stderr);
             return;
         }
-        // M DRM: DRM+ (robustness mode E, 100 kHz) from the same I2S audio; carrier 70..174 MHz (F first), program skypluto-drm.
+        // M DRM: DRM+ (robustness mode E, 100 kHz) from the same I2S audio; carrier 70..6000 MHz (F first), program skypluto-drm.
         // ERR nobit = bitstream without the DMA source (before B1D00027), ERR nodab = the program is missing.
         if (!strcmp(arg, "DRM")){
             if (!has_drm){
@@ -4335,7 +4336,7 @@ static void handle(char *line){
                 tx_str("ERR nodab\n");
                 return;
             }
-            if (last_f < 70000000LL || last_f > 174000000LL){
+            if (last_f < 70000000LL || last_f > 6000000000LL){
                 tx_str("ERR band\n");
                 return;
             }

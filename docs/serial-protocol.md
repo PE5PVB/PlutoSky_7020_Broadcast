@@ -309,8 +309,7 @@ MPX 192 kHz → `F <FM frequency>` → `E 1`. After a restart of the Pluto (see 
 ### 4c. DRM+ (bitstream B1D00027 and later)
 
 `M DRM` selects DRM+ (robustness mode E, 100 kHz channel, ETSI ES 201 980) next to `M FM` and `M DAB`. It answers `ERR nobit`
-(bitstream without the DMA path), `ERR nodab` or `ERR band` (`F` must lie in 70–174 MHz; outside the band of the mode the
-frequency falls back to FM). The same order as for DAB applies: `E 0` → `F <MHz>` → I2S to 48 kHz stereo → `M DRM` → `E 1`.
+(bitstream without the DMA path), `ERR nodab` or `ERR band` (`F` must lie in 70–6000 MHz, the range of the AD9361; the standard defines DRM+ only up to 174 MHz, the rest is for tests and other bands). The same order as for DAB applies: `E 0` → `F <MHz>` → I2S to 48 kHz stereo → `M DRM` → `E 1`.
 The service ID is derived (0xE0 + the layout's DSI) and the label comes from `DSV`. The settings are `DRQ 4|16` (MSC
 constellation), `DRP 0..3` (protection level: 4-QAM code rate 1/4, 1/3, 2/5, 1/2; 16-QAM 0,33, 0,41, 0,5, 0,62), `DRA 1|2`
 (audio mono or stereo) and `DRL 0..15` (language, table 18 of the standard); the programme type is the layout's (`DPT`).
