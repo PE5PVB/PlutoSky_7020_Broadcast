@@ -2954,8 +2954,11 @@ static void dab_start(void){
 // DDS (0, amplitude zero) and only the unmodulated carrier is sent. The stock writer is a cyclic buffer of zeros.
 static void dab_stop(void);
 static void tx_buffer_restart(void){
-    // in the background: end every writer, wait a second until the device is free, start the stock writer
-    if (system("(pkill -9 -f 'iio_writedev.*cf-ad9361-dds-core-lpc' 2>/dev/null; sleep 1; nohup sh -c \"iio_writedev -c -b 8192 "
+    // in the background: end every writer, wait a second until the device is free, start the stock writer. (The Pluto's busybox has
+    // killall but no pkill: with pkill the old writer stayed, the new one found the device busy and sat there without a buffer,
+    // and the DAC source stayed 0 = an unmodulated carrier until a reboot.)
+    // (The first second lets a writer that the program just started in its own shutdown appear, so that it is ended too.)
+    if (system("(sleep 1; killall -9 iio_writedev 2>/dev/null; sleep 1; nohup sh -c \"iio_writedev -c -b 8192 "
                "'cf-ad9361-dds-core-lpc' voltage0 voltage1 < /dev/zero\" >/tmp/wfm_tx.log 2>&1 &) >/dev/null 2>&1 &") != 0)
         fprintf(stderr, "   !! the TX buffer could not be restarted\n");
 }
