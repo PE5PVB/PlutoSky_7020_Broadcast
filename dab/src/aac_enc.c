@@ -907,7 +907,10 @@ static int frame_analyse(aacenc *e, const float *pcm, int target_bits, int max_b
     // search around the last frame's offset first (6 halvings: 24 dB down to 0.4 dB), the full range only when that bracket
     // does not hold it
     double lo = e->last_off - 12.0, hi = e->last_off + 12.0, best = 60.0;
-    if (lo < -20.0) lo = -20.0;
+    // the offset may go well below the psychoacoustic threshold when the budget allows it: a frame that fits at -20 dB is not
+    // left half empty (a DRM30 channel of 31 kbit/s carried 60..90 % of its bytes at the old limit of -20 dB, the rest was padding)
+    const double fl = -50.0;
+    if (lo < fl) lo = fl;
     if (hi > 60.0) hi = 60.0;
     if (quantise_all(e, hi) > target_bits){
         lo = hi;
@@ -916,7 +919,7 @@ static int frame_analyse(aacenc *e, const float *pcm, int target_bits, int max_b
         best = hi;
         if (quantise_all(e, lo) <= target_bits){
             hi = lo;
-            lo = -20.0;
+            lo = fl;
         }
     }
     for (int it = 0; it < 6; it++){
