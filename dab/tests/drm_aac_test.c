@@ -55,9 +55,12 @@ int main(int argc, char **argv){
             errs++;
             continue;
         }
+        if (f == 3) fprintf(stderr, "decoder: %d channels, %lu samples\n", info.channels, info.samples);
         if (pcm && info.samples){
             const int16_t *s = pcm;
-            for (unsigned i = 0; i < info.samples && nout < (nfr + 4) * 960 * ch; i++) dec[nout++] = s[i] / 32768.0f;
+            // the decoder returns a mono frame as two identical channels
+            const unsigned step = (unsigned)info.channels / (unsigned)ch;
+            for (unsigned i = 0; i < info.samples && nout < (nfr + 4) * 960 * ch; i += step) dec[nout++] = s[i] / 32768.0f;
         }
     }
     printf("frames %d, average %.1f bytes (%.1f kbit/s for %d channels), encoder/decoder errors %d, decoded samples %d\n", nfr + 2,
