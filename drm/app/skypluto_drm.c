@@ -13,6 +13,7 @@
 //                [-b audio bandwidth Hz] [-g gain 0..3] [-N dry run: no hardware, the signal is paced to real time and discarded] [-v]
 #define _GNU_SOURCE
 #include "../src/drm_audio.h"
+#include "../src/drm_text.h"
 #include "../src/drm_e.h"
 #include <dirent.h>
 #include <errno.h>
@@ -54,6 +55,7 @@
 static volatile sig_atomic_t g_stop = 0;
 static volatile uint32_t *g_reg = NULL;
 static int o_verbose = 0, o_gain = 0, o_qam = 4, o_prot = 3, o_bw = 15000, o_dry = 0, o_mono = 0, o_pty = 10, o_lang = 4;
+static const char *o_textfile = NULL;   // -x: the text message is read from this file (UTF-8, changes are picked up)
 static double o_tone = 0.0;
 static unsigned o_sid = 0xE01234;
 static const char *o_label = "PlutoSky", *o_status = NULL;
@@ -182,6 +184,10 @@ static void *enc_thread(void *arg){
     static float pcm[SF_SAMPLES * 2];
     static uint8_t sf[2][2 * 2600];
     static double tone_l = 0, tone_r = 0;
+    static uint8_t lbuf[4][2600];
+    static drm_text txt;
+    static time_t txt_mtime = 0;
+    drm_text_init(&txt);
     const int super = 2 * g_pb;
     while (!g_stop){
         if (atomic_load(&cq_w) - atomic_load(&cq_r) >= CELLQ - 1){
@@ -228,7 +234,23 @@ static void *enc_thread(void *arg){
                 g_stop = 1;
                 return NULL;
             }
-        const uint8_t *lf[4] = { sf[0], sf[0] + g_pb, sf[1], sf[1] + g_pb };
+        if (o_textfile){ // the text message: the file is read again when it changed
+            struct stat st;
+            if (stat(o_textfile, &st) == 0 && st.st_mtime != txt_mtime){
+                txt_mtime = st.st_mtime;
+                char buf[DRMT_MAXTEXT + 2] = { 0 };
+                FILE *tf = fopen(o_textfile, "r");
+                if (tf){
+                    size_t n = fread(buf, 1, DRMT_MAXTEXT + 1, tf);
+                    fclose(tf);
+                    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
+                    buf[n] = 0;
+                    drm_text_set(&txt, buf);
+                }
+            }
+        }
+        for (int i = 0; i < 2; i++) drm_audio_logical(sf[i], g_pb, o_textfile ? &txt : NULL, lbuf[2 * i], lbuf[2 * i + 1]);
+        const uint8_t *lf[4] = { lbuf[0], lbuf[1], lbuf[2], lbuf[3] };
         (void)super;
         const double c1 = cpu_s();
         drm_e_cells(g_e, lf, g_cells[atomic_load(&cq_w) % CELLQ]);
@@ -429,7 +451,7 @@ static void write_status(void){
 
 int main(int argc, char **argv){
     int c;
-    while ((c = getopt(argc, argv, "S:T:q:p:s:i:b:g:t:l:mNvh")) != -1){
+    while ((c = getopt(argc, argv, "S:T:q:p:s:i:b:g:t:l:x:mNvh")) != -1){
         switch (c){
         case 'S': o_status = optarg; break;
         case 'T': o_tone = atof(optarg); break;
@@ -442,6 +464,7 @@ int main(int argc, char **argv){
         case 't': o_pty = atoi(optarg) & 31; break;
         case 'l': o_lang = atoi(optarg) & 15; break;
         case 'm': o_mono = 1; break;
+        case 'x': o_textfile = optarg; break;
         case 'N': o_dry = 1; o_tone = o_tone > 0 ? o_tone : 1000.0; break;
         case 'v': o_verbose = 1; break;
         default:
@@ -449,12 +472,12 @@ int main(int argc, char **argv){
             return 2;
         }
     }
-    drm_e_cfg cfg = { .service_id = o_sid, .prog_type = o_pty, .language = o_lang, .msc_qam = o_qam, .prot = o_prot, .sdc_mode = 0, .audio = 1, .mono = o_mono };
+    drm_e_cfg cfg = { .service_id = o_sid, .prog_type = o_pty, .language = o_lang, .msc_qam = o_qam, .prot = o_prot, .sdc_mode = 0, .audio = 1, .mono = o_mono, .text = o_textfile != NULL };
     snprintf(cfg.label, sizeof cfg.label, "%.16s", o_label);
     g_e = drm_e_open(&cfg);
     if (!g_e){ fprintf(stderr, "bad configuration (qam %d, protection %d)\n", o_qam, o_prot); return 2; }
     g_pb = drm_e_payload_bytes(g_e);
-    g_au = drm_audio_open(2 * g_pb, o_bw, o_mono);
+    g_au = drm_audio_open(2 * (g_pb - (o_textfile ? DRMT_PIECE : 0)), o_bw, o_mono);
     if (!g_au){ fprintf(stderr, "audio encoder\n"); return 2; }
     for (int i = 0; i < CELLQ; i++) g_cells[i] = malloc(sizeof(drm_cf) * DRME_SYMS * DRME_NK);
     rs_init();

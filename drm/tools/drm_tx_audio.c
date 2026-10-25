@@ -4,6 +4,7 @@
 // logical.bin gets the logical frames of stream 0 as transmitted (for the checks).
 #include "../src/drm_audio.h"
 #include "../src/drm_e.h"
+#include "../src/drm_text.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,19 +22,23 @@ int main(int argc, char **argv){
         return 2;
     }
     drm_e_cfg cfg = { .service_id = 0xE01234, .prog_type = 10, .language = 4, .msc_qam = argc > 3 ? atoi(argv[3]) : 4,
-                      .prot = argc > 4 ? atoi(argv[4]) : 3, .sdc_mode = 0, .audio = 1, .mono = getenv("DRM_MONO") != NULL };
+                      .prot = argc > 4 ? atoi(argv[4]) : 3, .sdc_mode = 0, .audio = 1, .mono = getenv("DRM_MONO") != NULL, .text = getenv("DRM_TEXT") != NULL };
     snprintf(cfg.label, sizeof cfg.label, "PlutoSky");
     drm_e *e = drm_e_open(&cfg);
     if (!e){ fprintf(stderr, "bad configuration\n"); return 1; }
     const int pb = drm_e_payload_bytes(e);
-    drm_audio *au = drm_audio_open(2 * pb, argc > 5 ? atoi(argv[5]) : 15000, getenv("DRM_MONO") != NULL);
+    drm_audio *au = drm_audio_open(2 * (pb - (cfg.text ? DRMT_PIECE : 0)), argc > 5 ? atoi(argv[5]) : 15000, getenv("DRM_MONO") != NULL);
     if (!au){ fprintf(stderr, "audio\n"); return 1; }
     FILE *fi = fopen(argv[1], "rb"), *fo = fopen(argv[2], "wb"), *fl = argc > 6 ? fopen(argv[6], "wb") : NULL;
     if (!fi || !fo){ perror("open"); return 1; }
     static float pcm[2][DRMA_FRAMES * DRMA_SAMPLES * 2];
     static drm_cf cells[DRME_SYMS][DRME_NK], sym[DRME_NSYM];
     uint8_t *sf[2], *lf[4];
+    static drm_text txt;
+    drm_text_init(&txt);
+    if (cfg.text) drm_text_set(&txt, getenv("DRM_TEXT"));
     for (int i = 0; i < 2; i++) sf[i] = malloc((size_t)2 * pb);
+    for (int i = 0; i < 4; i++) lf[i] = malloc((size_t)pb);
     int nsf = 0;
     double t_audio = 0, t_cells = 0, t_ofdm = 0, t_write = 0;
     const float scale = 0.25f / 14.6f;
@@ -44,8 +49,7 @@ int main(int argc, char **argv){
         double t0 = now_s();
         for (int i = 0; i < 2; i++){
             if (drm_audio_superframe(au, pcm[i], sf[i]) != 0){ fprintf(stderr, "audio super frame failed\n"); return 1; }
-            lf[2 * i] = sf[i];
-            lf[2 * i + 1] = sf[i] + pb;
+            drm_audio_logical(sf[i], pb, cfg.text ? &txt : NULL, lf[2 * i], lf[2 * i + 1]);
         }
         if (fl) for (int i = 0; i < 4; i++) fwrite(lf[i], 1, (size_t)pb, fl);
         double t1 = now_s();

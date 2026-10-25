@@ -314,7 +314,7 @@ The service ID is derived (0xE0 + the layout's DSI) and the label comes from `DS
 constellation), `DRP 0..3` (protection level: 4-QAM code rate 1/4, 1/3, 2/5, 1/2; 16-QAM 0,33, 0,41, 0,5, 0,62), `DRA 1|2`
 (audio mono or stereo) and `DRL 0..15` (language, table 18 of the standard); the programme type is the layout's (`DPT`).
 They are stored (`/mnt/jffs2/drm.conf`) and a running DRM+ program restarts for a change; the answers are `OK`, `ERR range`
-or `ERR nobit`. `?DRM` answers `q=4 p=3 a=2 l=4 pt=10 sid=E08F01`. Net rates of the stereo audio: 4-QAM 37 / 50 / 60 / 75
+or `ERR nobit`. `?DRM` answers `q=4 p=3 a=2 l=4 pt=10 sid=E08F01`. The text of `DLS` is also the DRM text message (up to 128 bytes of UTF-8, four bytes per logical frame, 320 bit/s of the capacity); it can be changed while the program runs. Net rates of the stereo audio: 4-QAM 37 / 50 / 60 / 75
 kbit/s, 16-QAM 99 / 122 / 149 / 186 kbit/s (every step up is less robust); the defaults are 4-QAM, protection 3, stereo.
 `?DAB` answers with `m=DRM` and the program's status line (`uf`, `resync`, `lead`,
 `cpu`, `t_aac`/`t_code`/`t_ofdm` in ms per 0.4 s super frame).

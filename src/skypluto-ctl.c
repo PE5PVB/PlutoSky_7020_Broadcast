@@ -2874,6 +2874,8 @@ static void dab_start(void){
             av[n++] = at;
             if (drm_ch == 1)
                 av[n++] = "-m";
+            av[n++] = "-x";  // the text message: the same text as the DAB dynamic label (DLS)
+            av[n++] = DAB_DLS;
             if (dab_tone){
                 av[n++] = "-T";
                 av[n++] = tone;

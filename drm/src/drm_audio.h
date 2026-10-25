@@ -23,4 +23,9 @@ int        drm_audio_superframe(drm_audio *a, const float *pcm, uint8_t *out);
 // Splits a super frame into its frames (as the decoder gets them: CRC byte first). Returns the number of frames (10) or -1.
 int        drm_audio_parse(const uint8_t *super, int super_bytes, uint8_t frames[DRMA_FRAMES][DRMA_MAXF], int len[DRMA_FRAMES]);
 
+// Splits an audio super frame of 2 x (pb - text) bytes over the two logical frames of pb bytes; with text != 0 the last four bytes of
+// each logical frame are the next pieces of the text message.
+struct drm_text;
+void       drm_audio_logical(const uint8_t *super, int pb, struct drm_text *text, uint8_t *lf0, uint8_t *lf1);
+
 #endif

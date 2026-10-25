@@ -41,6 +41,7 @@ typedef struct {
     int      sdc_mode;        // 0: 4-QAM code rate 0,5, 1: 4-QAM code rate 0,25
     int      audio;           // 1: the SDC describes AAC audio at 48 kHz; 0: no audio entity (test data)
     int      mono;            // 1: the audio is mono (the SDC says so), 0: stereo
+    int      text;            // 1: the last four bytes of every logical frame are the text message (clause 6.5)
 } drm_e_cfg;
 
 typedef struct drm_e drm_e;

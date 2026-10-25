@@ -373,7 +373,7 @@ static void sdc_cells(const drm_e *e, drm_cf *cells){
         put(&d, 0, 1);                                     // no SBR
         put(&d, e->cfg.mono ? 0 : 2, 2);                   // mono or stereo
         put(&d, 5, 3);                                     // 48 kHz
-        put(&d, 0, 1);                                     // no text message
+        put(&d, e->cfg.text ? 1 : 0, 1);                   // text message
         put(&d, 0, 1);                                     // no enhancement
         put(&d, 0, 3);                                     // MPEG Surround mode: none
         put(&d, 0, 2);                                     // rfa

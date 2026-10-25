@@ -4,7 +4,7 @@ CC      ?= gcc
 CFLAGS  ?= -O2 -g -Wall -Wextra -std=gnu11
 LDLIBS  += -lm
 BUILD   := build
-SRC     := src/drm_e.c
+SRC     := src/drm_e.c src/drm_text.c
 
 AAC     := ../dab/src/aac_enc.c ../dab/src/aac_mdct.c ../dab/src/aac_huff_tab.c
 FAAD_INC ?= $(HOME)/dablocal/include
@@ -25,8 +25,8 @@ $(BUILD)/skypluto-drm: app/skypluto_drm.c src/drm_audio.c $(SRC) $(AAC) src/drm_
 	$(CC) $(CFLAGS) app/skypluto_drm.c src/drm_audio.c $(SRC) $(AAC) -o $@ $(LDFLAGS) $(LDLIBS) -lpthread
 
 # test tool with a DRM-capable libfaad (not part of the product): make audio_dec
-audio_dec: tests/drm_audio_dec.c src/drm_audio.c $(AAC) | $(BUILD)
-	$(CC) $(CFLAGS) -I$(FAAD_INC) tests/drm_audio_dec.c src/drm_audio.c $(AAC) -o $(BUILD)/drm_audio_dec -L$(FAAD_LIB) -lfaad_drm $(LDLIBS)
+audio_dec: tests/drm_audio_dec.c src/drm_audio.c src/drm_text.c src/drm_e.c $(AAC) | $(BUILD)
+	$(CC) $(CFLAGS) -I$(FAAD_INC) tests/drm_audio_dec.c src/drm_audio.c src/drm_text.c src/drm_e.c $(AAC) -o $(BUILD)/drm_audio_dec -L$(FAAD_LIB) -lfaad_drm $(LDLIBS)
 
 $(BUILD):
 	mkdir -p $(BUILD)

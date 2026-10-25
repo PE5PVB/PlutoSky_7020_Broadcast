@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "drm_audio.h"
 #include "../../dab/src/aac_enc.h"
+#include "drm_text.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -77,6 +78,19 @@ int drm_audio_superframe(drm_audio *a, const float *pcm, uint8_t *out){
         pos += len[f];
     }
     return pos == a->super ? 0 : -1;
+}
+
+void drm_audio_logical(const uint8_t *super, int pb, struct drm_text *text, uint8_t *lf0, uint8_t *lf1){
+    if (!text){
+        memcpy(lf0, super, (size_t)pb);
+        memcpy(lf1, super + pb, (size_t)pb);
+        return;
+    }
+    const int n = pb - DRMT_PIECE;
+    memcpy(lf0, super, (size_t)n);
+    drm_text_next(text, lf0 + n);
+    memcpy(lf1, super + n, (size_t)n);
+    drm_text_next(text, lf1 + n);
 }
 
 int drm_audio_parse(const uint8_t *super, int super_bytes, uint8_t frames[DRMA_FRAMES][DRMA_MAXF], int len[DRMA_FRAMES]){
