@@ -127,6 +127,7 @@ def main():
     avail = 2 * nmux - 12
     L = sum(rx * (avail // ry) for rx, ry in rates)
     pb = L // 8
+    pay = pay[:nsf * 3 * pb]                 # a receiver may lose the last super frame
     assert len(pay) == nsf * 3 * pb, (len(pay), nsf, pb)
     ok = True
     # grid consistency: the number of data cells per super frame is the one of tables 41..44

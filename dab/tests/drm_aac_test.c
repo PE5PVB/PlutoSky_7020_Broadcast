@@ -13,11 +13,12 @@
 int main(int argc, char **argv){
     const int bytes = argc > 1 ? atoi(argv[1]) : 180, nfr = argc > 2 ? atoi(argv[2]) : 100, mono = argc > 3;
     const int ch = mono ? 1 : 2;
-    aacenc *e = aacenc_open(48000, ch, 15000);
+    const int sr = getenv("SR") ? atoi(getenv("SR")) : 48000;   // 48000 (DRM+) or 24000 (DRM30)
+    aacenc *e = aacenc_open(sr, ch, 15000);
     if (!e) return 2;
     aacenc_set_drm(e);
     NeAACDecHandle h = NeAACDecOpen();
-    if (NeAACDecInitDRM(&h, 48000, ch == 2 ? DRMCH_STEREO : DRMCH_MONO)){
+    if (NeAACDecInitDRM(&h, sr, ch == 2 ? DRMCH_STEREO : DRMCH_MONO)){
         fprintf(stderr, "NeAACDecInitDRM failed\n");
         return 2;
     }
@@ -25,8 +26,8 @@ int main(int argc, char **argv){
     for (int n = 0; n < 960 * (nfr + 4); n++)
         for (int c = 0; c < ch; c++){
             const double t = n / 48000.0;
-            double v = 0.2 * sin(2 * M_PI * (440.0 + 110 * c) * t) + 0.1 * sin(2 * M_PI * (3000.0 + 700 * c) * t) +
-                       0.05 * sin(2 * M_PI * 9100.0 * t);
+            double v = 0.2 * sin(2 * M_PI * (440.0 + 110 * c) * t) + 0.1 * sin(2 * M_PI * (sr == 24000 ? 2000.0 + 400 * c : 3000.0 + 700 * c) * t) +
+                       0.05 * sin(2 * M_PI * (sr == 24000 ? 6100.0 : 9100.0) * t);
             // a decaying burst every 0.25 s (short blocks)
             const int ph = n % 12000;
             if (!getenv("NOBURST") && ph < 600) v += 0.5 * exp(-ph / 150.0) * sin(2 * M_PI * 5200.0 * t);

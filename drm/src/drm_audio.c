@@ -10,12 +10,14 @@ struct drm_audio {
     int super, mono;
 };
 
-drm_audio *drm_audio_open(int super_bytes, int bandwidth_hz, int mono){
+drm_audio *drm_audio_open(int super_bytes, int bandwidth_hz, int mono){ return drm_audio_open_sr(super_bytes, bandwidth_hz, mono, 48000); }
+
+drm_audio *drm_audio_open_sr(int super_bytes, int bandwidth_hz, int mono, int sample_rate){
     if (super_bytes < DRMA_OVERHEAD + DRMA_FRAMES * 20) return NULL;
     drm_audio *a = calloc(1, sizeof *a);
     if (!a) return NULL;
     a->mono = mono != 0;
-    a->enc = aacenc_open(48000, mono ? 1 : 2, bandwidth_hz);
+    a->enc = aacenc_open(sample_rate, mono ? 1 : 2, bandwidth_hz);
     if (!a->enc){
         free(a);
         return NULL;

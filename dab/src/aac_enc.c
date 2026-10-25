@@ -15,8 +15,8 @@
 
 #define NL        AAC_FRAME // long window lines (960)
 #define NS        120       // short window lines
-#define NSFB_L    49
-#define NSFB_S    14
+#define NSFB_L    49          // the most bands of any sampling rate (48 and 32 kHz: 49 long, 14 short; 24 kHz: 46 and 15)
+#define NSFB_S    15
 #define MAXBANDS  (8 * NSFB_S) // >= NSFB_L
 #define ZERO_HCB  0
 #define ESC_HCB   11
@@ -31,7 +31,11 @@ enum { ONLY_LONG = 0, LONG_START = 1, EIGHT_SHORT = 2, LONG_STOP = 3 };
 static const int swb_l[NSFB_L + 1] = { 0,   4,   8,   12,  16,  20,  24,  28,  32,  36,  40,  48,  56,  64,  72,  80,  88,
                                        96,  108, 120, 132, 144, 160, 176, 196, 216, 240, 264, 292, 320, 352, 384, 416, 448,
                                        480, 512, 544, 576, 608, 640, 672, 704, 736, 768, 800, 832, 864, 896, 928, 960 };
-static const int swb_s[NSFB_S + 1] = { 0, 4, 8, 12, 16, 20, 28, 36, 44, 56, 68, 80, 96, 112, 120 };
+static const int swb_s[NSFB_S + 1] = { 0, 4, 8, 12, 16, 20, 28, 36, 44, 56, 68, 80, 96, 112, 120, 0 };
+// 24 kHz (the table of the 1024 transform up to 960, and of the 128 transform up to 120): DRM robustness modes A..D
+static const int swb_l24[47] = { 0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 52, 60, 68, 76, 84, 92, 100, 108, 116, 124, 136, 148, 160, 172, 188,
+                                 204, 220, 240, 260, 284, 308, 336, 364, 396, 432, 468, 508, 552, 600, 652, 704, 768, 832, 896, 960 };
+static const int swb_s24[16] = { 0, 4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 64, 76, 92, 108, 120 };
 
 static const struct {
     int dim, lav, sign;
@@ -57,6 +61,8 @@ typedef struct {
 
 struct aacenc {
     int sr, ch, sr_index, max_sfb_l, max_sfb_s, no_short, force_short, no_pns;
+    const int *swb_l, *swb_s;   // band offsets of the sampling rate
+    int nsfb_l, nsfb_s;
     int drm;                      // DRM bit accounting (aacenc_set_drm): 5-bit books, one section per band of book 11, no ids
     mdct_plan mdct_l, mdct_s;
     float win_l[2 * NL], win_s[2 * NS], win_start[2 * NL], win_stop[2 * NL];
@@ -626,12 +632,17 @@ static void ath_bark(int nsfb, const int *swb, double binhz, double e_line_fs, f
 // ---------------------------------------------------------------------------------------------------------------------
 
 aacenc *aacenc_open(int sample_rate, int channels, int bandwidth_hz){
-    if ((sample_rate != 48000 && sample_rate != 32000) || channels < 1 || channels > 2) return NULL;
+    if ((sample_rate != 48000 && sample_rate != 32000 && sample_rate != 24000) || channels < 1 || channels > 2) return NULL;
     aacenc *e = calloc(1, sizeof *e);
     if (!e) return NULL;
     e->sr = sample_rate;
     e->ch = channels;
-    e->sr_index = sample_rate == 48000 ? 3 : 5;
+    e->sr_index = sample_rate == 48000 ? 3 : sample_rate == 32000 ? 5 : 6;
+    if (sample_rate == 24000){
+        e->swb_l = swb_l24; e->nsfb_l = 46; e->swb_s = swb_s24; e->nsfb_s = 15;
+    } else {
+        e->swb_l = swb_l; e->nsfb_l = NSFB_L; e->swb_s = swb_s; e->nsfb_s = 14;
+    }
     e->no_short = getenv("AACENC_NOSHORT") != NULL;       // tests: compare with long windows only
     e->force_short = getenv("AACENC_FORCESHORT") != NULL; // tests: every block short (scaling check)
     e->no_pns = getenv("AACENC_NOPNS") != NULL;           // tests: without noise substitution
@@ -655,16 +666,16 @@ aacenc *aacenc_open(int sample_rate, int channels, int bandwidth_hz){
     }
     // bandwidth -> max_sfb (long and short)
     const double bin_l = (double)sample_rate / (2 * NL), bin_s = (double)sample_rate / (2 * NS);
-    while (e->max_sfb_l < NSFB_L && swb_l[e->max_sfb_l + 1] * bin_l <= bandwidth_hz + 1e-6) e->max_sfb_l++;
-    while (e->max_sfb_s < NSFB_S && swb_s[e->max_sfb_s + 1] * bin_s <= bandwidth_hz + 1e-6) e->max_sfb_s++;
+    while (e->max_sfb_l < e->nsfb_l && e->swb_l[e->max_sfb_l + 1] * bin_l <= bandwidth_hz + 1e-6) e->max_sfb_l++;
+    while (e->max_sfb_s < e->nsfb_s && e->swb_s[e->max_sfb_s + 1] * bin_s <= bandwidth_hz + 1e-6) e->max_sfb_s++;
     // scale: an input of +-1.0 corresponds to +-32768 in the decoder's 16-bit domain; with this MDCT (no normalisation)
     // the decoder's spectral scale is reached with a factor 2 (measured with tests/check_aac.py: gain 1.000)
     e->in_gain = 32768.0f * 2.0f;
     // absolute threshold: a full-scale sine is 96 dB SPL; its line energy is about (gain * M/2)^2
-    ath_bark(NSFB_L, swb_l, bin_l, pow(e->in_gain * NL / 2.0, 2), e->ath_l, e->bark_l);
-    ath_bark(NSFB_S, swb_s, bin_s, pow(e->in_gain * NS / 2.0, 2), e->ath_s, e->bark_s);
-    spread_weights(NSFB_L, e->bark_l, e->spw_l);
-    spread_weights(NSFB_S, e->bark_s, e->spw_s);
+    ath_bark(e->nsfb_l, e->swb_l, bin_l, pow(e->in_gain * NL / 2.0, 2), e->ath_l, e->bark_l);
+    ath_bark(e->nsfb_s, e->swb_s, bin_s, pow(e->in_gain * NS / 2.0, 2), e->ath_s, e->bark_s);
+    spread_weights(e->nsfb_l, e->bark_l, e->spw_l);
+    spread_weights(e->nsfb_s, e->bark_s, e->spw_s);
     e->prev_seq = ONLY_LONG;
     return e;
 }
@@ -756,8 +767,8 @@ static void build_layout_long(aacenc *e, int seq){
     L->glen[0] = 1;
     L->max_sfb = e->max_sfb_l;
     L->nbands = L->max_sfb;
-    for (int b = 0; b <= L->max_sfb; b++) L->start[b] = swb_l[b];
-    for (int b = 0; b < L->max_sfb; b++) e->band_hz[b] = (float)(swb_l[b] * (double)e->sr / (2 * NL));
+    for (int b = 0; b <= L->max_sfb; b++) L->start[b] = e->swb_l[b];
+    for (int b = 0; b < L->max_sfb; b++) e->band_hz[b] = (float)(e->swb_l[b] * (double)e->sr / (2 * NL));
 }
 
 static void build_layout_short(aacenc *e, int attack_win){
@@ -775,9 +786,9 @@ static void build_layout_short(aacenc *e, int attack_win){
     // only the coded bands are stored, back to back
     for (int g = 0; g < L->ngroups; g++)
         for (int s = 0; s < L->max_sfb; s++){
-            e->band_hz[b] = (float)(swb_s[s] * (double)e->sr / (2 * NS));
+            e->band_hz[b] = (float)(e->swb_s[s] * (double)e->sr / (2 * NS));
             L->start[b++] = pos;
-            pos += L->glen[g] * (swb_s[s + 1] - swb_s[s]);
+            pos += L->glen[g] * (e->swb_s[s + 1] - e->swb_s[s]);
         }
     L->start[b] = pos;
 }
@@ -813,9 +824,9 @@ static int frame_analyse(aacenc *e, const float *pcm, int target_bits, int max_b
             float wb[2 * NL];
             for (int n = 0; n < 2 * NL; n++) wb[n] = blk[n] * w[n];
             mdct_run(&e->mdct_l, wb, e->X[c]);
-            for (int k = swb_l[L->max_sfb]; k < NL; k++) e->X[c][k] = 0;
+            for (int k = e->swb_l[L->max_sfb]; k < NL; k++) e->X[c][k] = 0;
             float en[NSFB_L], thr[NSFB_L], ton[NSFB_L];
-            psy_bands(e->X[c], swb_l, NSFB_L, e->ath_l, e->bark_l, e->spw_l, en, thr, ton);
+            psy_bands(e->X[c], e->swb_l, e->nsfb_l, e->ath_l, e->bark_l, e->spw_l, en, thr, ton);
             for (int b = 0; b < L->nbands; b++){
                 float t = thr[b], lim = 2.0f * e->thr_prev_l[c][b]; // pre-echo: at most 3 dB above the last long frame
                 if (seq == ONLY_LONG && e->thr_prev_l[c][b] > 0 && t > lim && lim > e->ath_l[b]) t = lim;
@@ -831,8 +842,8 @@ static int frame_analyse(aacenc *e, const float *pcm, int target_bits, int max_b
                 float wb[2 * NS];
                 for (int n = 0; n < 2 * NS; n++) wb[n] = blk[off + j * NS + n] * e->win_s[n];
                 mdct_run(&e->mdct_s, wb, Xs[j]);
-                for (int k = swb_s[L->max_sfb]; k < NS; k++) Xs[j][k] = 0;
-                psy_bands(Xs[j], swb_s, NSFB_S, e->ath_s, e->bark_s, e->spw_s, en_w[j], thr_w[j], ton_w[j]);
+                for (int k = e->swb_s[L->max_sfb]; k < NS; k++) Xs[j][k] = 0;
+                psy_bands(Xs[j], e->swb_s, e->nsfb_s, e->ath_s, e->bark_s, e->spw_s, en_w[j], thr_w[j], ton_w[j]);
             }
             // interleave (group, band, window, line) and combine the per-window thresholds per group band
             int win = 0, b = 0;
@@ -843,7 +854,7 @@ static int frame_analyse(aacenc *e, const float *pcm, int target_bits, int max_b
                     float en = 0, tmin = 1e30f;
                     for (int k = 0; k < L->glen[g]; k++){
                         const int wj = win + k;
-                        for (int i = swb_s[s]; i < swb_s[s + 1]; i++) e->X[c][pos++] = Xs[wj][i];
+                        for (int i = e->swb_s[s]; i < e->swb_s[s + 1]; i++) e->X[c][pos++] = Xs[wj][i];
                         en += en_w[wj][s];
                         if (thr_w[wj][s] < tmin) tmin = thr_w[wj][s];
                     }
@@ -853,7 +864,7 @@ static int frame_analyse(aacenc *e, const float *pcm, int target_bits, int max_b
                 }
                 win += L->glen[g];
             }
-            for (int b2 = 0; b2 < NSFB_L; b2++) e->thr_prev_l[c][b2] = 0; // no pre-echo limit right after short blocks
+            for (int b2 = 0; b2 < e->nsfb_l; b2++) e->thr_prev_l[c][b2] = 0; // no pre-echo limit right after short blocks
         }
         for (int n = 0; n < NL; n++){
             e->old[c][n] = e->mid[c][n];

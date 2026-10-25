@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // DRM30 cells without the OFDM stage, for the independent checker (tests/check_drm30.py):
-//   drm30_tx_cells <mode A..D> <occupancy 0..5> <msc qam 16|64> <prot> <sdc qam 4|16> <long 0|1> <super frames> <cells.cf32> <payload.bin>
+//   drm30_tx_cells <mode A..D> <occupancy 0..5> <msc qam 16|64> <prot> <sdc qam 4|16> <long 0|1> <super frames> <cells.cf32> <payload.bin> [signal.cf32]
 // A random payload (fixed seed) fills every logical frame; payload.bin gets the logical frames, cells.cf32 the cells of every transmission
-// frame as [symbol][carrier kmin..kmax] complex float32.
+// frame as [symbol][carrier kmin..kmax] complex float32; with signal.cf32 the OFDM signal at 3.072 MS/s (rms 1) as well.
 #include "../src/drm30_mod.h"
+#include "../src/drm30_ofdm.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,9 @@ int main(int argc, char **argv){
     if (!m){ fprintf(stderr, "this combination does not exist\n"); return 1; }
     const drm30_grid *g = drm30_grid_of(m);
     const int nsf = atoi(argv[7]), pb = drm30_payload_bytes(m);
-    FILE *fc = fopen(argv[8], "wb"), *fp = fopen(argv[9], "wb");
+    FILE *fc = fopen(argv[8], "wb"), *fp = fopen(argv[9], "wb"), *fs = argc > 10 ? fopen(argv[10], "wb") : NULL;
+    drm30_ofdm *ofdm = fs ? drm30_ofdm_open(g) : NULL;
+    drm_cf *sym = ofdm ? malloc((size_t)drm30_ofdm_symbol_samples(ofdm) * sizeof *sym) : NULL;
     if (!fc || !fp){ perror("open"); return 1; }
     fprintf(stderr, "mode %c occupancy %d: %d carriers, %d MSC cells per multiplex frame, %d bytes per logical frame (%.1f kbit/s)\n",
             'A' + cfg.mode, cfg.occ, g->nk, drm30_nmux(m), pb, pb * 8 / 0.4 / 1000.0);
@@ -38,9 +41,16 @@ int main(int argc, char **argv){
             fwrite(lf[f], 1, (size_t)pb, fp);
         }
         drm30_cells(m, (const uint8_t *const *)lf, cells);
-        for (int s = 0; s < 3 * g->ns; s++) fwrite(cells[s], sizeof(drm_cf), (size_t)g->nk, fc);
+        for (int s = 0; s < 3 * g->ns; s++){
+            fwrite(cells[s], sizeof(drm_cf), (size_t)g->nk, fc);
+            if (ofdm){
+                drm30_ofdm_symbol(ofdm, cells[s], sym);
+                fwrite(sym, sizeof(drm_cf), (size_t)drm30_ofdm_symbol_samples(ofdm), fs);
+            }
+        }
     }
     fclose(fc);
     fclose(fp);
+    if (fs) fclose(fs);
     return 0;
 }
