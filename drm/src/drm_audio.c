@@ -6,14 +6,15 @@
 
 struct drm_audio {
     aacenc *enc;
-    int super;
+    int super, mono;
 };
 
-drm_audio *drm_audio_open(int super_bytes, int bandwidth_hz){
+drm_audio *drm_audio_open(int super_bytes, int bandwidth_hz, int mono){
     if (super_bytes < DRMA_OVERHEAD + DRMA_FRAMES * 20) return NULL;
     drm_audio *a = calloc(1, sizeof *a);
     if (!a) return NULL;
-    a->enc = aacenc_open(48000, 2, bandwidth_hz);
+    a->mono = mono != 0;
+    a->enc = aacenc_open(48000, mono ? 1 : 2, bandwidth_hz);
     if (!a->enc){
         free(a);
         return NULL;
@@ -44,7 +45,13 @@ int drm_audio_superframe(drm_audio *a, const float *pcm, uint8_t *out){
             if (maxb > cap) maxb = cap;
         }
         if (target > maxb) target = maxb;
-        int n = aacenc_frame_drm(a->enc, pcm + (size_t)f * DRMA_SAMPLES * 2, target, maxb, frames[f], &crc[f]);
+        const float *in = pcm + (size_t)f * DRMA_SAMPLES * 2;
+        if (a->mono){
+            static float m[DRMA_SAMPLES];
+            for (int i = 0; i < DRMA_SAMPLES; i++) m[i] = 0.5f * (in[2 * i] + in[2 * i + 1]);
+            in = m;
+        }
+        int n = aacenc_frame_drm(a->enc, in, target, maxb, frames[f], &crc[f]);
         if (n < 0 || n > maxb) return -1;
         len[f] = n;
         used += n;

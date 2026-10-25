@@ -16,9 +16,9 @@
 typedef struct drm_audio drm_audio;
 
 // super_bytes: size of the audio super frame = 2 x the bytes of a logical frame; bandwidth_hz of the audio
-drm_audio *drm_audio_open(int super_bytes, int bandwidth_hz);
+drm_audio *drm_audio_open(int super_bytes, int bandwidth_hz, int mono);   // mono: the stereo input is averaged
 void       drm_audio_close(drm_audio *a);
-// pcm: 10 x 960 stereo samples interleaved (+-1.0, 200 ms); out: super_bytes bytes. Returns 0, or -1.
+// pcm: 10 x 960 stereo samples interleaved (also for mono) (+-1.0, 200 ms); out: super_bytes bytes. Returns 0, or -1.
 int        drm_audio_superframe(drm_audio *a, const float *pcm, uint8_t *out);
 // Splits a super frame into its frames (as the decoder gets them: CRC byte first). Returns the number of frames (10) or -1.
 int        drm_audio_parse(const uint8_t *super, int super_bytes, uint8_t frames[DRMA_FRAMES][DRMA_MAXF], int len[DRMA_FRAMES]);

@@ -371,7 +371,7 @@ static void sdc_cells(const drm_e *e, drm_cf *cells){
         put(&d, 0, 2);                                     // stream id
         put(&d, 0, 2);                                     // AAC
         put(&d, 0, 1);                                     // no SBR
-        put(&d, 2, 2);                                     // stereo
+        put(&d, e->cfg.mono ? 0 : 2, 2);                   // mono or stereo
         put(&d, 5, 3);                                     // 48 kHz
         put(&d, 0, 1);                                     // no text message
         put(&d, 0, 1);                                     // no enhancement

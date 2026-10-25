@@ -311,8 +311,13 @@ MPX 192 kHz → `F <FM frequency>` → `E 1`. After a restart of the Pluto (see 
 `M DRM` selects DRM+ (robustness mode E, 100 kHz channel, ETSI ES 201 980) next to `M FM` and `M DAB`. It answers `ERR nobit`
 (bitstream without the DMA path), `ERR nodab` or `ERR band` (`F` must lie in 70–174 MHz; outside the band of the mode the
 frequency falls back to FM). The same order as for DAB applies: `E 0` → `F <MHz>` → I2S to 48 kHz stereo → `M DRM` → `E 1`.
-The service ID is derived (0xE0xxxx) and the label comes from `DSV`; there are no DRM-specific commands yet (4-QAM, code
-rate 1/2, about 73 kbit/s, stereo AAC). `?DAB` answers with `m=DRM` and the program's status line (`uf`, `resync`, `lead`,
+The service ID is derived (0xE0 + the layout's DSI) and the label comes from `DSV`. The settings are `DRQ 4|16` (MSC
+constellation), `DRP 0..3` (protection level: 4-QAM code rate 1/4, 1/3, 2/5, 1/2; 16-QAM 0,33, 0,41, 0,5, 0,62), `DRA 1|2`
+(audio mono or stereo) and `DRL 0..15` (language, table 18 of the standard); the programme type is the layout's (`DPT`).
+They are stored (`/mnt/jffs2/drm.conf`) and a running DRM+ program restarts for a change; the answers are `OK`, `ERR range`
+or `ERR nobit`. `?DRM` answers `q=4 p=3 a=2 l=4 pt=10 sid=E08F01`. Net rates of the stereo audio: 4-QAM 37 / 50 / 60 / 75
+kbit/s, 16-QAM 99 / 122 / 149 / 186 kbit/s (every step up is less robust); the defaults are 4-QAM, protection 3, stereo.
+`?DAB` answers with `m=DRM` and the program's status line (`uf`, `resync`, `lead`,
 `cpu`, `t_aac`/`t_code`/`t_ofdm` in ms per 0.4 s super frame).
 
 For console tests the encoder's lines can be muted for ten minutes by creating `/tmp/skypluto.nouart` (otherwise the encoder

@@ -21,12 +21,12 @@ int main(int argc, char **argv){
         return 2;
     }
     drm_e_cfg cfg = { .service_id = 0xE01234, .prog_type = 10, .language = 4, .msc_qam = argc > 3 ? atoi(argv[3]) : 4,
-                      .prot = argc > 4 ? atoi(argv[4]) : 3, .sdc_mode = 0, .audio = 1 };
+                      .prot = argc > 4 ? atoi(argv[4]) : 3, .sdc_mode = 0, .audio = 1, .mono = getenv("DRM_MONO") != NULL };
     snprintf(cfg.label, sizeof cfg.label, "PlutoSky");
     drm_e *e = drm_e_open(&cfg);
     if (!e){ fprintf(stderr, "bad configuration\n"); return 1; }
     const int pb = drm_e_payload_bytes(e);
-    drm_audio *au = drm_audio_open(2 * pb, argc > 5 ? atoi(argv[5]) : 15000);
+    drm_audio *au = drm_audio_open(2 * pb, argc > 5 ? atoi(argv[5]) : 15000, getenv("DRM_MONO") != NULL);
     if (!au){ fprintf(stderr, "audio\n"); return 1; }
     FILE *fi = fopen(argv[1], "rb"), *fo = fopen(argv[2], "wb"), *fl = argc > 6 ? fopen(argv[6], "wb") : NULL;
     if (!fi || !fo){ perror("open"); return 1; }

@@ -2399,6 +2399,32 @@ static int has_dab = 0, dab_restarts = 0, dab_tone = 0;
 // DRM+ (bitstream B1D00027 and later): the same program slot runs skypluto-drm instead of skypluto-dab (dab_drm), 70..174 MHz
 #define DRM_BIN    "/mnt/jffs2/skypluto-drm"
 static int has_drm = 0, dab_drm = 0, dab_run_drm = 0;
+// DRM+ settings (stored): MSC constellation (4 or 16), protection level 0..3, audio channels (1 or 2), language 0..15
+#define DRM_CONF   "/mnt/jffs2/drm.conf"
+static int drm_q = 4, drm_p = 3, drm_ch = 2, drm_lang = 4;
+static void drm_conf_load(void){
+    FILE *f = fopen(DRM_CONF, "r");
+    if (!f)
+        return;
+    int q, p, c, l;
+    if (fscanf(f, "%d %d %d %d", &q, &p, &c, &l) == 4 && (q == 4 || q == 16) && p >= 0 && p <= 3 && (c == 1 || c == 2) && l >= 0 &&
+        l <= 15){
+        drm_q = q;
+        drm_p = p;
+        drm_ch = c;
+        drm_lang = l;
+    }
+    fclose(f);
+}
+static int drm_conf_save(void){
+    FILE *f = fopen(DRM_CONF ".new", "w");
+    if (!f)
+        return -1;
+    fprintf(f, "%d %d %d %d\n", drm_q, drm_p, drm_ch, drm_lang);
+    if (fclose(f) != 0)
+        return -1;
+    return rename(DRM_CONF ".new", DRM_CONF);
+}
 static mux_conf dmux;  // the layout (as in DAB_MUX)
 static pid_t dab_pid = -1;
 static double dab_next = 0.0;  // earliest (re)start of the program
@@ -2819,15 +2845,41 @@ static void dab_start(void){
         if (dab_drm){
             // the service encoded here: its label and identifier (24 bit, 0xE0 in front)
             const int li = mux_local(&dmux);
-            char sid[12], bw[12];
+            char sid[12], bw[12], aq[8], ap[8], al[8], at[8];
             snprintf(sid, sizeof sid, "%06X", 0xE00000u | (li >= 0 ? dmux.s[li].sid & 0xFFFFu : 0x8F01u));
             snprintf(bw, sizeof bw, "%d", 15000);
-            if (dab_tone)
-                execl(DRM_BIN, DRM_BIN, "-v", "-S", DAB_STATUS, "-s", li >= 0 ? dmux.s[li].label : "PlutoSky", "-i", sid, "-b", bw, "-T",
-                      tone, (char *)NULL);
-            else
-                execl(DRM_BIN, DRM_BIN, "-v", "-S", DAB_STATUS, "-s", li >= 0 ? dmux.s[li].label : "PlutoSky", "-i", sid, "-b", bw,
-                      (char *)NULL);
+            snprintf(aq, sizeof aq, "%d", drm_q);
+            snprintf(ap, sizeof ap, "%d", drm_p);
+            snprintf(al, sizeof al, "%d", drm_lang);
+            snprintf(at, sizeof at, "%d", li >= 0 ? dmux.s[li].pty : 0);  // the programme type of the layout (DPT)
+            char *av[24];
+            int n = 0;
+            av[n++] = DRM_BIN;
+            av[n++] = "-v";
+            av[n++] = "-S";
+            av[n++] = DAB_STATUS;
+            av[n++] = "-s";
+            av[n++] = li >= 0 ? dmux.s[li].label : "PlutoSky";
+            av[n++] = "-i";
+            av[n++] = sid;
+            av[n++] = "-b";
+            av[n++] = bw;
+            av[n++] = "-q";
+            av[n++] = aq;
+            av[n++] = "-p";
+            av[n++] = ap;
+            av[n++] = "-l";
+            av[n++] = al;
+            av[n++] = "-t";
+            av[n++] = at;
+            if (drm_ch == 1)
+                av[n++] = "-m";
+            if (dab_tone){
+                av[n++] = "-T";
+                av[n++] = tone;
+            }
+            av[n] = NULL;
+            execv(DRM_BIN, av);
             _exit(127);
         }
         execl(DAB_BIN, DAB_BIN, "-v", "-m", DAB_MUX, "-t", DAB_DLS, "-P", DAB_SLS, "-E", EPG_DIR, "-S", DAB_STATUS, "-T", tone,
@@ -3094,6 +3146,14 @@ static void handle(char *line){
             sls_meta_load();
             snprintf(rb, sizeof rb, "on=%d n=%d int=%d kb=%ld free=%ld s=%s g=%u id=%08X c=%s\n", li >= 0 && dmux.s[li].sls, cnt,
                      sls_interval(), (tot + 512) / 1024, fs_free("/mnt/jffs2") / 1024, sz, sls_gen, sls_id, cs);
+            tx_str(rb);
+            return;
+        }
+        if (!strcmp(cmd, "?DRM")){
+            const int li = mux_local(&dmux);
+            char rb[96];
+            snprintf(rb, sizeof rb, "q=%d p=%d a=%d l=%d pt=%d sid=%06X\n", drm_q, drm_p, drm_ch, drm_lang, li >= 0 ? dmux.s[li].pty : 0,
+                     0xE00000u | (li >= 0 ? dmux.s[li].sid & 0xFFFFu : 0x8F01u));
             tx_str(rb);
             return;
         }
@@ -4723,6 +4783,38 @@ static void handle(char *line){
         }
         return;
     }
+    // DRM+ settings (bitstream B1D00027 and later), stored in DRM_CONF; the running program restarts for a change:
+    //   DRQ 4|16     MSC constellation          DRP 0..3   protection level (more robust, less capacity, at 0)
+    //   DRA 1|2      audio mono or stereo       DRL 0..15  language of the service (table 18)
+    // The programme type is the layout's (DPT), the label DSV, the service identifier 0xE0 + DSI. ?DRM: q= p= a= l= pt= sid= kbps=
+    if (!strcmp(cmd, "DRQ") || !strcmp(cmd, "DRP") || !strcmp(cmd, "DRA") || !strcmp(cmd, "DRL")){
+        if (!has_drm){
+            tx_str("ERR nobit\n");
+            return;
+        }
+        char *e;
+        long v = strtol(arg, &e, 10);
+        const int bad = e == arg || *e || (!strcmp(cmd, "DRQ") && v != 4 && v != 16) || (!strcmp(cmd, "DRP") && (v < 0 || v > 3)) ||
+                        (!strcmp(cmd, "DRA") && v != 1 && v != 2) || (!strcmp(cmd, "DRL") && (v < 0 || v > 15));
+        if (bad){
+            tx_str("ERR range\n");
+            return;
+        }
+        int *dst = !strcmp(cmd, "DRQ") ? &drm_q : !strcmp(cmd, "DRP") ? &drm_p : !strcmp(cmd, "DRA") ? &drm_ch : &drm_lang;
+        if (*dst == (int)v){
+            tx_str("OK\n");
+            return;
+        }
+        *dst = (int)v;
+        if (drm_conf_save() != 0){
+            tx_str("ERR io\n");
+            return;
+        }
+        tx_str("OK\n");
+        if (dab_mode && dab_drm)
+            dab_restart();
+        return;
+    }
     // DLS <text>: dynamic label of the service encoded here (the program reads DAB_DLS)
     if (!strcmp(cmd, "DLS")){
         if (strlen(arg) > 128){
@@ -5498,6 +5590,8 @@ int main(int argc, char **argv){
         has_mask = (id >= 0xB1D00026u && id <= 0xB1D000FFu);
         has_drm = (id >= 0xB1D00027u && id <= 0xB1D000FFu);
     }
+    if (has_drm)
+        drm_conf_load();
     if (has_dab){
         dab_mux_load();
         epg_load();

@@ -39,7 +39,8 @@ typedef struct {
     int      msc_qam;         // 4 or 16
     int      prot;            // MSC protection level 0..3 (table 29: 4-QAM 0,25 0,33 0,4 0,5; table 31: 16-QAM 0,33 0,41 0,5 0,62)
     int      sdc_mode;        // 0: 4-QAM code rate 0,5, 1: 4-QAM code rate 0,25
-    int      audio;           // 1: the SDC describes AAC stereo audio at 48 kHz; 0: no audio entity (test data)
+    int      audio;           // 1: the SDC describes AAC audio at 48 kHz; 0: no audio entity (test data)
+    int      mono;            // 1: the audio is mono (the SDC says so), 0: stereo
 } drm_e_cfg;
 
 typedef struct drm_e drm_e;

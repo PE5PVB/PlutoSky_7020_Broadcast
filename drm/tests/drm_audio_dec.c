@@ -24,8 +24,11 @@ int main(int argc, char **argv){
     fseek(fo, 0, SEEK_SET);
     float *in = malloc((size_t)nin * sizeof(float)), *dec = calloc((size_t)nin + 20000, sizeof(float));
     if (fread(in, sizeof(float), (size_t)nin, fo) != (size_t)nin) return 2;
+    const int mono = getenv("DRM_MONO") != NULL;   // the transmitter sent the average of both channels as mono audio
+    if (mono)
+        for (long i = 0; i + 1 < nin; i += 2) in[i] = in[i + 1] = 0.5f * (in[i] + in[i + 1]);
     NeAACDecHandle h = NeAACDecOpen();
-    if (NeAACDecInitDRM(&h, 48000, DRMCH_STEREO)) return 2;
+    if (NeAACDecInitDRM(&h, 48000, mono ? DRMCH_MONO : DRMCH_STEREO)) return 2;
     long nout = 0;
     int errs = 0, nsuper = 0;
     for (long l = first; l + 1 < nl; l += 2){

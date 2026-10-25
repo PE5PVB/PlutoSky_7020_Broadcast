@@ -53,7 +53,7 @@
 
 static volatile sig_atomic_t g_stop = 0;
 static volatile uint32_t *g_reg = NULL;
-static int o_verbose = 0, o_gain = 0, o_qam = 4, o_prot = 3, o_bw = 15000, o_dry = 0;
+static int o_verbose = 0, o_gain = 0, o_qam = 4, o_prot = 3, o_bw = 15000, o_dry = 0, o_mono = 0, o_pty = 10, o_lang = 4;
 static double o_tone = 0.0;
 static unsigned o_sid = 0xE01234;
 static const char *o_label = "PlutoSky", *o_status = NULL;
@@ -429,7 +429,7 @@ static void write_status(void){
 
 int main(int argc, char **argv){
     int c;
-    while ((c = getopt(argc, argv, "S:T:q:p:s:i:b:g:Nvh")) != -1){
+    while ((c = getopt(argc, argv, "S:T:q:p:s:i:b:g:t:l:mNvh")) != -1){
         switch (c){
         case 'S': o_status = optarg; break;
         case 'T': o_tone = atof(optarg); break;
@@ -439,6 +439,9 @@ int main(int argc, char **argv){
         case 'i': o_sid = (unsigned)strtoul(optarg, NULL, 16) & 0xFFFFFF; break;
         case 'b': o_bw = atoi(optarg); break;
         case 'g': o_gain = atoi(optarg) & 3; break;
+        case 't': o_pty = atoi(optarg) & 31; break;
+        case 'l': o_lang = atoi(optarg) & 15; break;
+        case 'm': o_mono = 1; break;
         case 'N': o_dry = 1; o_tone = o_tone > 0 ? o_tone : 1000.0; break;
         case 'v': o_verbose = 1; break;
         default:
@@ -446,12 +449,12 @@ int main(int argc, char **argv){
             return 2;
         }
     }
-    drm_e_cfg cfg = { .service_id = o_sid, .prog_type = 10, .language = 4, .msc_qam = o_qam, .prot = o_prot, .sdc_mode = 0, .audio = 1 };
+    drm_e_cfg cfg = { .service_id = o_sid, .prog_type = o_pty, .language = o_lang, .msc_qam = o_qam, .prot = o_prot, .sdc_mode = 0, .audio = 1, .mono = o_mono };
     snprintf(cfg.label, sizeof cfg.label, "%.16s", o_label);
     g_e = drm_e_open(&cfg);
     if (!g_e){ fprintf(stderr, "bad configuration (qam %d, protection %d)\n", o_qam, o_prot); return 2; }
     g_pb = drm_e_payload_bytes(g_e);
-    g_au = drm_audio_open(2 * g_pb, o_bw);
+    g_au = drm_audio_open(2 * g_pb, o_bw, o_mono);
     if (!g_au){ fprintf(stderr, "audio encoder\n"); return 2; }
     for (int i = 0; i < CELLQ; i++) g_cells[i] = malloc(sizeof(drm_cf) * DRME_SYMS * DRME_NK);
     rs_init();
