@@ -140,7 +140,7 @@ static void sdc_cells(const drm30 *m, drm_cf *cells){
         put(&d, 0, 2);                                     // short id
         put(&d, 0, 2);                                     // stream id
         put(&d, 0, 2);                                     // AAC
-        put(&d, 0, 1);                                     // no SBR
+        put(&d, m->cfg.sbr ? 1 : 0, 1);                    // SBR
         put(&d, m->cfg.mono ? 0 : 2, 2);                   // mono or stereo
         put(&d, 3, 3);                                     // 24 kHz
         put(&d, m->cfg.text ? 1 : 0, 1);                   // text message

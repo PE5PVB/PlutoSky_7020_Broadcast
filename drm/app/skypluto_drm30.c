@@ -44,24 +44,29 @@
 #define DDS      "cf-ad9361-dds-core-lpc"
 
 #define FS          48000                            // the rate of the audio FIFO of the FPGA
-#define FA          24000                            // the rate of the AAC encoder (clause 5.4.1: 24 kHz for robustness modes A..D)
-#define SF_SAMPLES  (DRMA_FRAMES * DRMA_SAMPLES)     // 9600: one audio super frame of 400 ms at 24 kHz
+// The audio ring runs at the AAC core rate (24 kHz, clause 5.4.1: 24 kHz for robustness modes A..D); with the HE-AAC add-on (-H) it runs
+// at the 48 kHz of the FIFO and the add-on does the decimation, the SBR and the AAC.
+static int g_he = 0, g_fa = 24000, g_sfs = DRMA_FRAMES * DRMA_SAMPLES;
+#define FA          g_fa
+#define SF_SAMPLES  g_sfs                            // 9600 at 24 kHz, 19200 at 48 kHz: one audio super frame of 400 ms
+#define SF_MAX      (4 * DRMA_FRAMES * DRMA_SAMPLES)             // floats (stereo) of one audio super frame at 48 kHz
 #define NSUP        3                                // audio super frames in a transmission super frame (1200 ms)
-#define AUD_RING    131072                           // stereo samples at 24 kHz (5.5 s)
-#define AUD_TARGET  4800                             // the audio buffer the loop starts with (200 ms)
+#define AUD_RING    262144                           // stereo samples (5.5 s at 48 kHz)
+#define AUD_TARGET  (g_he ? 9600 : 4800)             // the audio buffer the loop starts with (200 ms)
 #define DEC_TAPS    103                              // the decimation by 2 from 48 to 24 kHz: pass 11 kHz, stop 13 kHz
 #define DRM30_FS    3072000
 #define RS_TAPS     16
 #define RS_PH       256
-#define RC_KP       0.5                              // ppm per sample of latency error
-#define RC_KI       2.0e-4                           // ppm per sample per super frame (1200 ms)
-#define RC_MAX      2000.0
+#define RC_KP       (0.5 * 24000.0 / g_fa)           // ppm per sample of latency error
+#define RC_KI       (2.0e-4 * 24000.0 / g_fa)        // ppm per sample per super frame (1200 ms)
+#define RC_MAX      50000.0                          // ppm: the I2S clock of the Pico has been 1 ppm.. 2.5 % off
 #define OUT_RMS     0.08                             // rms of the output signal (full scale 1.0), like the DAB signal
 #define CELLQ       3                                // coded super frames waiting for the modulator
 
 static volatile sig_atomic_t g_stop = 0;
 static volatile uint32_t *g_reg = NULL;
 static int o_mode = 1, o_occ = 3, o_sdc = 4, o_long = 0, o_verbose = 0, o_gain = 0, o_qam = 16, o_prot = 0, o_bw = 11000, o_dry = 0, o_mono = 0, o_pty = 10, o_lang = 4;
+static const char *o_he = NULL;         // -H: the HE-AAC add-on (skypluto-heaac); without it the built-in AAC-LC encoder is used
 static const char *o_textfile = NULL;   // -x: the text message is read from this file (UTF-8, changes are picked up)
 static double o_tone = 0.0;
 static unsigned o_sid = 0xE01234;
@@ -177,22 +182,30 @@ static int dec_push(float l, float r, float *ol, float *orr){
 static void *io_thread(void *arg){
     (void)arg;
     double t_prev = 0.0;
+    static int lim_run = 0;
     while (!g_stop){
         if (o_dry){ usleep(20000); continue; }
         unsigned n = rd(R_AUDCNT);
         const double t_now = now_s();
         if (n >= 1023 && t_prev > 0){ // the FIFO count of some bitstreams reads 1024 while a pointer wraps: never more than arrived
             unsigned est = (unsigned)((t_now - t_prev) * FS * 0.98);
-            if (est < n) n = est;
-            else atomic_fetch_add(&st_ovf, 1);
+            // a count of 1024 for a few ms is the pointer-wrap bug of old bitstreams; when it lasts the FIFO really is full (the thread was
+            // held up): then read it all, or it stays full and every later read of 98 % of the arrivals loses 2 % of the audio for good
+            if (est < n && ++lim_run <= 10) n = est;
+            else {
+                lim_run = 0;
+                atomic_fetch_add(&st_ovf, 1);
+            }
         }
+        else lim_run = 0;
         t_prev = t_now;
         unsigned w = atomic_load(&aud_w), room = AUD_RING - RS_TAPS - aud_fill(), kept = 0;
         for (unsigned i = 0; i < n; i++){
             uint32_t v = rd(R_AUDIO);
             if (o_tone > 0) continue;
             float ol, orr;
-            if (dec_push((float)(int16_t)(v >> 16) * (1.0f / 32768.0f), (float)(int16_t)(v & 0xFFFF) * (1.0f / 32768.0f), &ol, &orr)){
+            const float xl = (float)(int16_t)(v >> 16) * (1.0f / 32768.0f), xr = (float)(int16_t)(v & 0xFFFF) * (1.0f / 32768.0f);
+            if (g_he ? (ol = xl, orr = xr, 1) : dec_push(xl, xr, &ol, &orr)){
                 if (kept == room) continue;
                 aud_ring[(w + kept) % AUD_RING][0] = ol;
                 aud_ring[(w + kept) % AUD_RING][1] = orr;
@@ -218,6 +231,56 @@ static int g_primed = 0, g_seeded = 0, g_steady = 0, g_retarget = 0;
 static double g_seed_t0 = 0.0;
 static unsigned long long g_seed_in0 = 0;
 
+// ---- the HE-AAC add-on (skypluto-heaac): audio in on a pipe, audio super frames out ------------------------------------------
+static int he_in = -1, he_out = -1, he_bytes = 0;
+static pid_t he_pid = -1;
+static int he_params(int kbps, int *ks, int *kf){ // SBR start and stop band from the bit rate of the channel (crossover 6.4 .. 10 kHz)
+    *ks = kbps < 14 ? 9 : kbps < 20 ? 11 : kbps < 28 ? 12 : kbps < 40 ? 13 : 14;
+    *kf = 8;
+    return 0;
+}
+static int he_start(const char *path, int super_bytes, int mono){
+    int a[2], b[2];
+    if (pipe(a) != 0 || pipe(b) != 0) return -1;
+    char sb[16], ks[8], kf[8];
+    int k0, k1;
+    he_params((int)(super_bytes * 8 / 0.4 / 1000), &k0, &k1);
+    snprintf(sb, sizeof sb, "%d", super_bytes);
+    snprintf(ks, sizeof ks, "%d", k0);
+    snprintf(kf, sizeof kf, "%d", k1);
+    pid_t p = fork();
+    if (p < 0) return -1;
+    if (p == 0){
+        dup2(a[0], 0);
+        dup2(b[1], 1);
+        close(a[0]); close(a[1]); close(b[0]); close(b[1]);
+        if (mono) execl(path, path, "-S", sb, "-k", ks, "-K", kf, "-m", (char *)NULL);
+        else execl(path, path, "-S", sb, "-k", ks, "-K", kf, (char *)NULL);
+        _exit(127);
+    }
+    close(a[0]);
+    close(b[1]);
+    he_in = a[1];
+    he_out = b[0];
+    he_pid = p;
+    he_bytes = super_bytes;
+    return 0;
+}
+static int he_superframe(const float *pcm, uint8_t *out){
+    const size_t n = sizeof(float) * (size_t)SF_SAMPLES * 2;
+    for (size_t put = 0; put < n;){
+        ssize_t r = write(he_in, (const char *)pcm + put, n - put);
+        if (r <= 0) return -1;
+        put += (size_t)r;
+    }
+    for (int got = 0; got < he_bytes;){
+        ssize_t r = read(he_out, out + got, (size_t)(he_bytes - got));
+        if (r <= 0) return -1;
+        got += (int)r;
+    }
+    return 0;
+}
+
 static double latency(void){
     // audio waiting + audio coded but not yet sent (at g_symaud audio samples per OFDM symbol): moves only with the clock difference
     const long long coded = (long long)atomic_load(&g_enc_samples) - (long long)atomic_load(&g_ofdm_symbols) * g_symaud;
@@ -226,7 +289,7 @@ static double latency(void){
 
 static void *enc_thread(void *arg){
     (void)arg;
-    static float pcm[NSUP * SF_SAMPLES * 2];
+    static float pcm[NSUP * SF_MAX];
     static uint8_t sf[NSUP][4200];
     static double tone_l = 0, tone_r = 0;
     static uint8_t lbuf[NSUP][4200];
@@ -258,7 +321,7 @@ static void *enc_thread(void *arg){
             if (g_primed){
                 // a long stall: skip what piled up instead of slewing it away
                 double excess = was_primed ? latency() - g_lat_target : (double)aud_fill() - (double)(AUD_TARGET + need);
-                if ((excess > 2400 && !g_retarget) || aud_fill() > AUD_RING - RS_TAPS - 2 * NSUP * SF_SAMPLES){
+                if ((excess > (g_he ? 4800 : 2400) && !g_retarget) || aud_fill() > AUD_RING - RS_TAPS - 2 * NSUP * SF_SAMPLES){
                     unsigned room = aud_fill() - need, skip = excess > 0 ? (unsigned)excess : 0;
                     if (skip > room) skip = room;
                     atomic_fetch_add(&aud_r, skip);
@@ -271,9 +334,9 @@ static void *enc_thread(void *arg){
                 atomic_fetch_add(&st_silence, 1);
             }
         }
-        const double c0 = cpu_s();
+        const double c0 = g_he ? now_s() : cpu_s(); // with the add-on: wall time (its CPU time is in another process)
         for (int i = 0; i < NSUP; i++)
-            if (drm_audio_superframe(g_au, pcm + (size_t)i * SF_SAMPLES * 2, sf[i]) != 0){
+            if ((g_he ? he_superframe(pcm + (size_t)i * SF_SAMPLES * 2, sf[i]) : drm_audio_superframe(g_au, pcm + (size_t)i * SF_SAMPLES * 2, sf[i])) != 0){
                 fprintf(stderr, "audio super frame failed\n");
                 g_stop = 1;
                 return NULL;
@@ -298,9 +361,9 @@ static void *enc_thread(void *arg){
             if (o_textfile) drm_text_next(&txt, lbuf[i] + g_pb - DRMT_PIECE);
         }
         const uint8_t *lf[3] = { lbuf[0], lbuf[1], lbuf[2] };
-        const double c1 = cpu_s();
+        const double c1 = g_he ? now_s() : cpu_s();
         drm30_cells(g_m, lf, g_cells[atomic_load(&cq_w) % CELLQ]);
-        const double c2 = cpu_s();
+        const double c2 = g_he ? now_s() : cpu_s();
         atomic_fetch_add(&t_aac_us, (unsigned long long)((c1 - c0) * 1e6));
         atomic_fetch_add(&t_code_us, (unsigned long long)((c2 - c1) * 1e6));
         atomic_fetch_add(&g_enc_samples, NSUP * SF_SAMPLES);
@@ -471,15 +534,24 @@ static void write_status(void){
     int pct = wall > wall0 && wall0 > 0 ? (int)lround(100.0 * (cpu - cpu_t0) / (wall - wall0)) : 0;
     cpu_t0 = cpu;
     wall0 = wall;
+    // the rate at which the I2S input delivers samples, over the last ~10 s
+    static double in_t0 = 0, in_rate = 0;
+    static unsigned long long in_n0 = 0;
+    if (in_t0 == 0 || wall - in_t0 >= 10.0){
+        const unsigned long long n = atomic_load(&g_in_total);
+        if (in_t0 > 0) in_rate = (double)(n - in_n0) / (wall - in_t0);
+        in_t0 = wall;
+        in_n0 = n;
+    }
     char line[400];
     snprintf(line, sizeof line,
              "mode=drm30 run=1 rs=0 uf=%u rst=0 aud=%u ppm=%+.1f sil=%u resync=%u sf=%u lead=%d q=%u ovf=%u cpu=%d svc=1 m=%c occ=%d qam=%d prot=%d "
-             "t_aac=%llu t_code=%llu t_ofdm=%llu ms/sf",
+             "t_aac=%llu t_code=%llu t_ofdm=%llu ms/sf he=%d inhz=%.0f",
              atomic_load(&st_underflow), aud_fill(), atomic_load(&g_ppm_x10) / 10.0, atomic_load(&st_silence),
              atomic_load(&st_resync), atomic_load(&st_sf), atomic_load(&g_lead_ms), atomic_load(&cq_w) - atomic_load(&cq_r),
              atomic_load(&st_ovf), pct, 'A' + o_mode - 1, o_occ, o_qam, o_prot, atomic_load(&st_sf) ? atomic_load(&t_aac_us) / 1000 / atomic_load(&st_sf) : 0ULL,
              atomic_load(&st_sf) ? atomic_load(&t_code_us) / 1000 / atomic_load(&st_sf) : 0ULL,
-             atomic_load(&st_sf) ? atomic_load(&t_ofdm_us) / 1000 / atomic_load(&st_sf) : 0ULL);
+             atomic_load(&st_sf) ? atomic_load(&t_ofdm_us) / 1000 / atomic_load(&st_sf) : 0ULL, g_he, in_rate);
     if (o_status){
         char tmp[300];
         snprintf(tmp, sizeof tmp, "%s.tmp", o_status);
@@ -495,7 +567,7 @@ static void write_status(void){
 
 int main(int argc, char **argv){
     int c;
-    while ((c = getopt(argc, argv, "M:O:S:T:q:p:d:Ls:i:b:g:t:l:x:mNvh")) != -1){
+    while ((c = getopt(argc, argv, "M:O:S:T:q:p:d:Ls:i:b:g:t:l:x:H:mNvh")) != -1){
         switch (c){
         case 'M': o_mode = optarg[0] - 'A' + 1; break;
         case 'O': o_occ = atoi(optarg); break;
@@ -513,6 +585,7 @@ int main(int argc, char **argv){
         case 'l': o_lang = atoi(optarg) & 15; break;
         case 'm': o_mono = 1; break;
         case 'x': o_textfile = optarg; break;
+        case 'H': o_he = optarg; break;
         case 'N': o_dry = 1; o_tone = o_tone > 0 ? o_tone : 1000.0; break;
         case 'v': o_verbose = 1; break;
         default:
@@ -521,15 +594,25 @@ int main(int argc, char **argv){
         }
     }
     drm30_cfg cfg = { .mode = o_mode - 1, .occ = o_occ, .msc_qam = o_qam, .prot = o_prot, .sdc_qam = o_sdc, .long_il = o_long, .service_id = o_sid,
-                      .prog_type = o_pty, .language = o_lang, .audio = 1, .mono = o_mono, .text = o_textfile != NULL };
+                      .prog_type = o_pty, .language = o_lang, .audio = 1, .mono = o_mono, .text = o_textfile != NULL, .sbr = 0 };
+    if (o_he && access(o_he, X_OK) == 0){
+        g_he = 1;
+        g_fa = 48000;
+        g_sfs = 2 * DRMA_FRAMES * DRMA_SAMPLES;
+        cfg.sbr = 1;
+    }
     snprintf(cfg.label, sizeof cfg.label, "%.16s", o_label);
     g_m = drm30_open(&cfg);
     if (!g_m){ fprintf(stderr, "bad configuration (mode %c, occupancy %d, qam %d, protection %d)\n", 'A' + o_mode - 1, o_occ, o_qam, o_prot); return 2; }
     g_g = drm30_grid_of(g_m);
     g_pb = drm30_payload_bytes(g_m);
-    g_symaud = (g_g->nu + g_g->ng) / 2;
-    g_au = drm_audio_open_sr(g_pb - (o_textfile ? DRMT_PIECE : 0), o_bw, o_mono, FA);
-    if (!g_au){ fprintf(stderr, "audio encoder (%d bytes per super frame)\n", g_pb); return 2; }
+    g_symaud = (g_g->nu + g_g->ng) / 2 * (g_he ? 2 : 1);
+    if (g_he){
+        if (he_start(o_he, g_pb - (o_textfile ? DRMT_PIECE : 0), o_mono) != 0){ fprintf(stderr, "cannot start %s\n", o_he); return 2; }
+    } else {
+        g_au = drm_audio_open_sr(g_pb - (o_textfile ? DRMT_PIECE : 0), o_bw, o_mono, FA);
+        if (!g_au){ fprintf(stderr, "audio encoder (%d bytes per super frame)\n", g_pb); return 2; }
+    }
     for (int i = 0; i < CELLQ; i++) g_cells[i] = malloc(sizeof(drm_cf) * 3 * g_g->ns * DRM30_MAXCAR);
     rs_init();
     dec_init();

@@ -190,7 +190,7 @@ static int g_primed = 0, g_cifs = 0;
 static unsigned g_sim_fifo = 0; // simulation: the OFDM FIFO level
 #define RC_KP  0.35             // ppm per sample of latency error
 #define RC_KI  1.8e-4           // ppm per sample per super frame
-#define RC_MAX 2000.0           // ppm (the PicoAudio clocks its 48 kHz from the MPX clock: +977 ppm)
+#define RC_MAX 50000.0          // ppm (the PicoAudio clocks its 48 kHz from the MPX clock: +977 ppm; later it was found 2.5 % low)
 #define RESYNC 4800             // samples (100 ms) of excess audio that are skipped at once
 
 static unsigned ofdm_fifo_level(void) { return g_reg ? (rd(R_PHASE) & 0x3FFF) : g_sim_fifo; }
@@ -856,12 +856,19 @@ static void hw_io_step(void){
     // than can have arrived since the last read (98 % of 48 kHz; the rest stays for the next round). Only a stall of this
     // thread can then still overflow the FIFO.
     static double t_prev = 0.0;
+    static int lim_run = 0;
     double t_now = now_s();
     if (n >= 1023 && t_prev > 0){
         unsigned est = (unsigned)((t_now - t_prev) * FS * 0.98);
-        if (est < n) n = est;
-        else atomic_fetch_add(&st_audio_ovf, 1);
+        // a count of 1024 for a few ms is the pointer-wrap bug of old bitstreams; when it lasts the FIFO really is full (the thread was
+        // held up): then read it all, or it stays full and every later read of 98 % of the arrivals loses 2 % of the audio for good
+        if (est < n && ++lim_run <= 10) n = est;
+        else {
+            lim_run = 0;
+            atomic_fetch_add(&st_audio_ovf, 1);
+        }
     }
+    else lim_run = 0;
     t_prev = t_now;
     g_in_total += n;
     if (n > g_in_nmax) g_in_nmax = n;

@@ -48,7 +48,7 @@
 #define RS_PH       256
 #define RC_KP       0.35                             // ppm per sample of latency error
 #define RC_KI       6.0e-4                           // ppm per sample per super frame (400 ms)
-#define RC_MAX      2000.0
+#define RC_MAX      50000.0                          // ppm: the I2S clock of the Pico has been 1 ppm.. 2.5 % off
 #define OUT_RMS     0.08                             // rms of the output signal (full scale 1.0), like the DAB signal
 #define CELLQ       3                                // coded super frames waiting for the modulator
 
@@ -137,15 +137,22 @@ static void rs_run(float *out, int n, double ratio){
 static void *io_thread(void *arg){
     (void)arg;
     double t_prev = 0.0;
+    static int lim_run = 0;
     while (!g_stop){
         if (o_dry){ usleep(20000); continue; }
         unsigned n = rd(R_AUDCNT);
         const double t_now = now_s();
         if (n >= 1023 && t_prev > 0){ // the FIFO count of some bitstreams reads 1024 while a pointer wraps: never more than arrived
             unsigned est = (unsigned)((t_now - t_prev) * FS * 0.98);
-            if (est < n) n = est;
-            else atomic_fetch_add(&st_ovf, 1);
+            // a count of 1024 for a few ms is the pointer-wrap bug of old bitstreams; when it lasts the FIFO really is full (the thread was
+            // held up): then read it all, or it stays full and every later read of 98 % of the arrivals loses 2 % of the audio for good
+            if (est < n && ++lim_run <= 10) n = est;
+            else {
+                lim_run = 0;
+                atomic_fetch_add(&st_ovf, 1);
+            }
         }
+        else lim_run = 0;
         t_prev = t_now;
         unsigned w = atomic_load(&aud_w), room = AUD_RING - RS_TAPS - aud_fill(), kept = 0;
         for (unsigned i = 0; i < n; i++){

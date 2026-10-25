@@ -33,6 +33,22 @@ struct sbr_enc {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // FFT (128 points)
 
+static float tw_re[64], tw_im[64];     // e^{-2 pi i k / 128}
+static float pre_re[128], pre_im[128]; // e^{-i pi m / 128}
+static int tables_done;
+static void init_trig(void){
+    if (tables_done) return;
+    for (int k = 0; k < 64; k++){
+        tw_re[k] = (float)cos(-2 * M_PI * k / 128.0);
+        tw_im[k] = (float)sin(-2 * M_PI * k / 128.0);
+    }
+    for (int m = 0; m < 128; m++){
+        pre_re[m] = (float)cos(-M_PI * m / 128.0);
+        pre_im[m] = (float)sin(-M_PI * m / 128.0);
+    }
+    tables_done = 1;
+}
+
 static void fft128(float *re, float *im){
     const int n = 128;
     for (int i = 1, j = 0; i < n; i++){
@@ -45,10 +61,10 @@ static void fft128(float *re, float *im){
         }
     }
     for (int len = 2; len <= n; len <<= 1){
-        const double ang = -2 * M_PI / len;
+        const int step = n / len;
         for (int i = 0; i < n; i += len)
             for (int k = 0; k < len / 2; k++){
-                const float wr = (float)cos(ang * k), wi = (float)sin(ang * k);
+                const float wr = tw_re[k * step], wi = tw_im[k * step];
                 const int a = i + k, b = i + k + len / 2;
                 const float xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
                 re[b] = re[a] - xr; im[b] = im[a] - xi;
@@ -189,6 +205,7 @@ sbr_enc *sbr_enc_open(const sbr_cfg *cfg){
     if (cfg->channels < 1 || cfg->channels > 2 || cfg->start_freq < 0 || cfg->start_freq > 15 || cfg->stop_freq < 0 ||
         cfg->stop_freq > 13)
         return NULL;
+    init_trig();
     sbr_enc *e = calloc(1, sizeof *e);
     if (!e) return NULL;
     e->cfg = *cfg;
@@ -269,9 +286,8 @@ static void analyse(sbr_enc *e, int ch, const float *x, int stride, float pow_ou
         }
         float re[128], im[128];
         for (int m = 0; m < 128; m++){
-            const double a = -M_PI * m / 128.0;
-            re[m] = u[m] * (float)cos(a);
-            im[m] = u[m] * (float)sin(a);
+            re[m] = u[m] * pre_re[m];
+            im[m] = u[m] * pre_im[m];
         }
         fft128(re, im);
         for (int k = 0; k < NB; k++) pow_out[t][k] = re[k] * re[k] + im[k] * im[k];

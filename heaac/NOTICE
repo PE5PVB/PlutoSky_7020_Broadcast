@@ -1,0 +1,44 @@
+SkyPluto HE-AAC add-on (heaac/)
+Licensed under the Apache License, Version 2.0, see ../LICENSE.
+
+The SBR Huffman code tables in src/sbr_huff.h are generated (tools/gen_sbr_huff.py) from the decoding trees in
+codecs_v2/audio/aac/dec/src/sbr_code_book_envlevel.cpp of the PacketVideo "opencore" AAC decoder
+(Copyright (C) 1998-2009 PacketVideo, Apache License 2.0, https://github.com/aosp-mirror/platform_external_opencore),
+which in turn carries the following notice of the ISO/IEC reference software; it must be kept with every copy and derivative:
+
+SC 29 Software Copyright Licencing Disclaimer:
+
+This software module was originally developed by
+  Coding Technologies
+
+and edited by
+  -
+
+in the course of development of the ISO/IEC 13818-7 and ISO/IEC 14496-3
+standards for reference purposes and its performance may not have been
+optimized. This software module is an implementation of one or more tools as
+specified by the ISO/IEC 13818-7 and ISO/IEC 14496-3 standards.
+ISO/IEC gives users free license to this software module or modifications
+thereof for use in products claiming conformance to audiovisual and
+image-coding related ITU Recommendations and/or ISO/IEC International
+Standards. ISO/IEC gives users the same free license to this software module or
+modifications thereof for research purposes and further ISO/IEC standardisation.
+Those intending to use this software module in products are advised that its
+use may infringe existing patents. ISO/IEC have no liability for use of this
+software module or modifications thereof. Copyright is not released for
+products that do not conform to audiovisual and image-coding related ITU
+Recommendations and/or ISO/IEC International Standards.
+The original developer retains full right to modify and use the code for its
+own purpose, assign or donate the code to a third party and to inhibit third
+parties from using the code for products that do not conform to audiovisual and
+image-coding related ITU Recommendations and/or ISO/IEC International Standards.
+This copyright notice must be included in all copies or derivative works.
+Copyright (c) ISO/IEC 2002.
+
+The frequency band tables (src/sbr_enc.c) follow ISO/IEC 14496-3 as implemented in the same decoder (sbr_update_freq_scale.cpp,
+get_sbr_startfreq.cpp, get_sbr_stopfreq.cpp, sbr_reset_dec.cpp). The AAC core is our own encoder (../dab/src/aac_enc.c; Huffman
+tables from vo-aacenc, see ../dab/NOTICE).
+
+Patents: SBR and HE-AAC are covered by patents in some countries (many have expired). This add-on is kept apart from the main
+program for that reason: it is only used when the file skypluto-heaac is installed (SD card or /mnt/jffs2). Whoever installs and
+uses it is responsible for any licence it needs.

@@ -2488,6 +2488,45 @@ static int dab_edi_valid(const char *a){
             return 0;
     return 1;
 }
+// HE-AAC add-on for DRM30 (skypluto-heaac, a separate program: AAC + SBR instead of the built-in AAC-LC). Looked for in /mnt/jffs2, then on the
+// SD card (FAT partition, copied to RAM); D3H 0 switches it off. Without it, or when it fails, the built-in encoder is used.
+#define D3H_CONF   "/mnt/jffs2/drm30-he.conf"
+#define HE_JFFS2   "/mnt/jffs2/skypluto-heaac"
+#define HE_RAM     "/tmp/skypluto-heaac"
+static int d3_he = 1;
+static void d3h_load(void){
+    FILE *f = fopen(D3H_CONF, "r");
+    if (!f)
+        return;
+    int v;
+    if (fscanf(f, "%d", &v) == 1 && (v == 0 || v == 1))
+        d3_he = v;
+    fclose(f);
+}
+static int d3h_save(void){
+    FILE *f = fopen(D3H_CONF ".new", "w");
+    if (!f)
+        return -1;
+    fprintf(f, "%d\n", d3_he);
+    if (fclose(f) != 0)
+        return -1;
+    return rename(D3H_CONF ".new", D3H_CONF);
+}
+// the path of the add-on to use, or NULL
+static const char *he_addon(void){
+    if (!d3_he)
+        return NULL;
+    if (access(HE_JFFS2, X_OK) == 0)
+        return HE_JFFS2;
+    if (access(HE_RAM, X_OK) != 0){
+        // the SD card's FAT partition for a moment (it is the boot medium and not in use afterwards)
+        if (system("mkdir -p /tmp/sdhe && mount -t vfat -o ro /dev/mmcblk0p1 /tmp/sdhe 2>/dev/null && { [ -f /tmp/sdhe/skypluto-heaac ] && "
+                   "cp /tmp/sdhe/skypluto-heaac " HE_RAM ".new && chmod +x " HE_RAM ".new && mv " HE_RAM ".new " HE_RAM "; umount /tmp/sdhe; } 2>/dev/null") != 0){
+            /* no card or no add-on on it */
+        }
+    }
+    return access(HE_RAM, X_OK) == 0 ? HE_RAM : NULL;
+}
 static mux_conf dmux;  // the layout (as in DAB_MUX)
 static pid_t dab_pid = -1;
 static double dab_next = 0.0;  // earliest (re)start of the program
@@ -2918,6 +2957,7 @@ static void dab_start(void){
             char *av[40];
             int n = 0;
             char d3m[4], d3o[4], d3q[4], d3p[4], d3s[4];
+            const char *he_path = dab_drm == 2 ? he_addon() : NULL;
             if (dab_drm == 2){   // DRM30: the options of its own program in front
                 snprintf(d3m, sizeof d3m, "%c", 'A' + d3_mode);
                 snprintf(d3o, sizeof d3o, "%d", d3_occ);
@@ -2958,6 +2998,10 @@ static void dab_start(void){
             }
             if (drm_ch == 1)
                 av[n++] = "-m";
+            if (he_path){
+                av[n++] = "-H";
+                av[n++] = (char *)he_path;
+            }
             av[n++] = "-x";  // the text message: the same text as the DAB dynamic label (DLS)
             av[n++] = DAB_DLS;
             if (dab_tone){
@@ -3303,6 +3347,12 @@ static void handle(char *line){
             sls_meta_load();
             snprintf(rb, sizeof rb, "on=%d n=%d int=%d kb=%ld free=%ld s=%s g=%u id=%08X c=%s\n", li >= 0 && dmux.s[li].sls, cnt,
                      sls_interval(), (tot + 512) / 1024, fs_free("/mnt/jffs2") / 1024, sz, sls_gen, sls_id, cs);
+            tx_str(rb);
+            return;
+        }
+        if (!strcmp(cmd, "?D3H")){
+            char rb[64];
+            snprintf(rb, sizeof rb, "h=%d addon=%d\n", d3_he, d3_he && he_addon() ? 1 : 0);
             tx_str(rb);
             return;
         }
@@ -5058,6 +5108,32 @@ static void handle(char *line){
             dab_restart();
         return;
     }
+    // D3H 0|1: use the HE-AAC add-on (AAC + SBR) for DRM30 when it is installed (default 1); the running program restarts for a change.
+    // ?D3H: h=<setting> addon=<1 if the add-on is there>. The ?DAB status line of DRM30 has he=1 while it runs.
+    if (!strcmp(cmd, "D3H")){
+        if (!has_drm){
+            tx_str("ERR nobit\n");
+            return;
+        }
+        if (strcmp(arg, "0") && strcmp(arg, "1")){
+            tx_str("ERR range\n");
+            return;
+        }
+        const int v = arg[0] - '0';
+        if (v == d3_he){
+            tx_str("OK\n");
+            return;
+        }
+        d3_he = v;
+        if (d3h_save() != 0){
+            tx_str("ERR io\n");
+            return;
+        }
+        tx_str("OK\n");
+        if (dab_mode && dab_drm == 2)
+            dab_restart();
+        return;
+    }
     // DRM30 settings, stored in DRM30_CONF; the running program restarts for a change:
     //   D3M A|B|C|D  robustness mode      D3O 0..5  spectrum occupancy (4,5 5 9 10 18 20 kHz; C and D only 3 and 5)
     //   D3Q 16|64    MSC constellation    D3P 0..3  protection level (0..1 for 16-QAM)   D3S 4|16  SDC constellation   D3L 0|1  long interleaving (2 s)
@@ -5880,6 +5956,7 @@ int main(int argc, char **argv){
     if (has_drm){
         drm_conf_load();
         d3_conf_load();
+        d3h_load();
     }
     if (has_dab){
         dab_mux_load();

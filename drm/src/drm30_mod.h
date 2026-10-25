@@ -18,6 +18,7 @@ typedef struct {
     int      audio;           // 1: the SDC describes AAC audio (24 kHz); 0: no audio entity (test data)
     int      mono;            // audio mode
     int      text;            // the text message flag of the audio entity
+    int      sbr;             // the SBR flag of the audio entity (AAC + SBR: core at 24 kHz, output 48 kHz)
 } drm30_cfg;
 
 typedef struct drm30 drm30;
