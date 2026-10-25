@@ -42,6 +42,7 @@ static unsigned par7(unsigned v){ v ^= v >> 4; v ^= v >> 2; v ^= v >> 1; return 
 
 // Encodes the M bits x of one level with the mother code and the puncturing of rate rx/ry. tail28 = 1: the 6 tail steps
 // use table 28 with the index rp (MSC and SDC); 0: they continue the pattern of table 27 (FAC). Returns the number of bits.
+__attribute__((optimize("O3"))) // the programs are built with -O2 for size; this inner loop is twice as fast with -O3
 static int code_level(const uint8_t *x, int M, const rate_t *rt, int tail28, int rp, uint8_t *v){
     unsigned win = 0;                    // bit d = a(i-d)
     int n = 0;
