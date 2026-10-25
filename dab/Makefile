@@ -2,7 +2,7 @@
 # Host build (gcc). Cross build for the Pluto: tools/build_arm.sh (CC = the devkit's arm-linux-gnueabihf-gcc, BUILD=build-arm).
 CC      ?= gcc
 CFLAGS  ?= -O2 -g -Wall -Wextra -std=gnu11
-LDLIBS  += -lm
+LDLIBS  += -lm -lpthread
 BUILD   := build
 SRC     := src/dab_crc.c src/dab_rs.c src/dabplus_sf.c src/aac_mdct.c src/aac_huff_tab.c src/aac_enc.c src/dabplus_enc.c src/dab_mod.c src/dab_pad.c src/dab_mot.c src/dab_spi.c src/epg_plan.c src/mp2_enc.c src/zmtp_sub.c src/ext_stream.c src/mux_conf.c src/edi_in.c
 OBJ     := $(patsubst src/%.c,$(BUILD)/%.o,$(SRC))

@@ -417,6 +417,7 @@ void edi_drop(edi_in *e, unsigned n){
     pthread_mutex_lock(&e->lk);
     if (n > e->qw - e->qr) n = e->qw - e->qr;
     e->qr += n;
+    if (n && e->qw != e->qr) e->q[e->qr % QLEN].gap = 1; // the next one does not follow the one before
     pthread_mutex_unlock(&e->lk);
 }
 

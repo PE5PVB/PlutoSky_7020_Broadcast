@@ -22,6 +22,10 @@
 //            application types 16/17, announced in FIG 0/13 while the index lists objects. It gets every third MOT piece
 //            of the PAD while it has something to send (the slideshow the others); a new turn at most every 30 s.
 //   -D file: (test) the PAD bytes of every audio frame of the service encoded here (2-byte length, then the bytes)
+//   -I addr: EDI input (ETSI TS 102 693, AF packets over TCP) instead of a layout: the FIC and the sub-channels come from an
+//            external multiplexer (ODR-DabMux, say); tcp://host:port connects to it, tcp://:port (or a bare port) waits for it.
+//            Mode I; EEP and UEP; the time stamp is ignored. The status line gets edi=<connected>/<frames>/<waiting>/<dropped>/
+//            <repeated>/<empty>/<bad CRC>/<jumps>/<peer>. -m, -x, -t, -P, -E and -T have no effect then.
 //   -S file: a status line once a second (fifo= uf= rst= aud= ppm= sil= cpu= svc= cu= [chg=] [sls=] [spi=] and z<i>= per outside
 //            service), read by skypluto-ctl (?DAB); the keys are parsed there, keep them stable
 //   -T Hz:   test tone for the service encoded here (left Hz, right 1.5 x Hz, -12 dBFS) instead of the I2S input
@@ -36,6 +40,8 @@
 #include "../src/dab_mot.h"
 #include "../src/dab_spi.h"
 #include "../src/dab_mod.h"
+#include "../src/dab_crc.h"
+#include "../src/edi_in.h"
 #include "../src/ext_stream.h"
 #include "../src/mux_conf.h"
 #include <fcntl.h>
@@ -80,7 +86,7 @@ static unsigned ph_fill(void) { return atomic_load(&ph_w) - atomic_load(&ph_r); 
 static int o_kbps = 96, o_gain = 1, o_level = -1, o_verbose = 0;
 static const char *o_svc = "PlutoSky", *o_ens = "PlutoSky DAB", *o_dls = NULL, *o_dlsfile = NULL, *o_status = NULL,
                   *o_extconf = NULL;
-static const char *o_slsdir = NULL;
+static const char *o_slsdir = NULL, *o_edi = NULL;
 static const char *o_muxfile = NULL, *o_simstream = NULL, *o_simnext = NULL;
 static double o_simnext_t = 0;
 static unsigned o_sid = 0x8F01;
@@ -709,12 +715,99 @@ static int produce_superframe(void){
     }
     return frames;
 }
+// ---- EDI input (-I): the FIC and the sub-channels come from an external multiplexer, one CIF (24 ms) at a time ----------------
+// The multiplexer runs on its own clock, the transmitter on the FPGA's. The two drift apart (a few ppm: a frame now and then): a
+// queue of frames is kept, the oldest are dropped when it grows (the multiplexer is faster), and when the FPGA is about to run dry
+// (the multiplexer is slower, or gone) the last transmission frame is repeated, then empty ones (FIC only) are sent.
+static edi_in *g_edi;
+static atomic_uint st_edi_rep, st_edi_empty, st_edi_drop;
+static uint32_t g_edi_last[FRAME_WORDS];
+static uint8_t g_edi_fic[96];
+static int g_edi_have, g_edi_run, g_edi_primed;
+static double g_edi_cif_t;               // when the last CIF arrived (the multiplexer is there)
+#define EDI_RING_MAX   (2 * FRAME_WORDS) // phase words kept ready (192 ms)
+#define EDI_HIGH       24                // CIFs waiting (0.6 s): more than this and the queue is cut back
+#define EDI_LOW        8
+#define EDI_DRY_WORDS  2400              // ring + FPGA FIFO below this (32 ms): insert a frame
+
+static void ring_put_frame(const uint32_t *w){
+    unsigned p = atomic_load(&ph_w);
+    for (int i = 0; i < FRAME_WORDS; i++) ph_ring[(p + i) % PH_RING] = w[i];
+    atomic_store(&ph_w, p + FRAME_WORDS);
+}
+
+// a transmission frame without sub-channels: the last FIC (or an empty one) and the dispersal sequence
+static void edi_push_empty(void){
+    uint8_t fic[96];
+    if (g_edi_have) memcpy(fic, g_edi_fic, sizeof fic);
+    else {
+        memset(fic, 0, sizeof fic);
+        for (int b = 0; b < 3; b++){ // three FIBs that hold only the end marker
+            fic[32 * b] = 0xFF;
+            const uint16_t crc = dab_crc16(fic + 32 * b, 30);
+            fic[32 * b + 30] = (uint8_t)(crc >> 8);
+            fic[32 * b + 31] = (uint8_t)crc;
+        }
+    }
+    dab_mod_edi_restart(g_mod); // a transmission frame under construction is dropped, never completed with empty CIFs
+    int done;
+    do done = dab_mod_push_eti(g_mod, fic, 0, NULL, NULL);
+    while (!done);
+    memcpy(g_edi_last, dab_mod_phase_words(g_mod), sizeof g_edi_last);
+    ring_put_frame(g_edi_last);
+    atomic_fetch_add(&st_edi_empty, 1);
+}
+
+static int produce_edi(void){
+    static edi_frame *f;
+    if (!f && !(f = malloc(sizeof *f))) return -1;
+    const unsigned q = edi_fill(g_edi);
+    if (q > EDI_HIGH){
+        edi_drop(g_edi, q - EDI_LOW);
+        atomic_fetch_add(&st_edi_drop, q - EDI_LOW);
+    }
+    int added = 0;
+    double t0 = now_s();
+    while (ph_fill() + FRAME_WORDS <= EDI_RING_MAX && edi_pop(g_edi, f)){
+        g_edi_cif_t = now_s();
+        if (edi_feed(g_mod, f) == 1){
+            memcpy(g_edi_fic, f->fic, sizeof g_edi_fic);
+            memcpy(g_edi_last, dab_mod_phase_words(g_mod), sizeof g_edi_last);
+            ring_put_frame(g_edi_last);
+            g_edi_have = 1;
+            g_edi_run = 0;
+            added++;
+        }
+    }
+    g_t_mod += now_s() - t0;
+    if (!added && g_edi_primed && ph_fill() + ofdm_fifo_level() < EDI_DRY_WORDS){
+        // The FPGA would run dry. While CIFs are arriving the multiplexer is merely a little slow against our clock: repeat the
+        // last transmission frame once (that gives a lasting lead of one frame; the frame under construction stays untouched).
+        // When nothing has arrived for 0.3 s the multiplexer is gone: repeat a few times, then send empty frames (FIC only).
+        const int alive = now_s() - g_edi_cif_t < 0.3;
+        if (alive || (g_edi_have && g_edi_run < 3)){
+            ring_put_frame(g_edi_last);
+            if (!alive) g_edi_run++;
+            atomic_fetch_add(&st_edi_rep, 1);
+        } else edi_push_empty();
+    }
+    return added;
+}
+
 // room in the phase ring for the next super frame
 static int producer_wants(void) { return ph_fill() + FRAME_WORDS * 5 / 4 <= PH_RING - FRAME_WORDS; }
 
 static void *producer_thread(void *arg){
     (void)arg;
     while (!g_stop){
+        if (g_edi){
+            if (produce_edi() < 0){
+                fprintf(stderr, "EDI: out of memory\n");
+                g_stop = 1;
+            }
+            usleep(3000);
+            continue;
+        }
         if (producer_wants()){
             if (produce_superframe() < 0){
                 fprintf(stderr, "encoder failed\n");
@@ -857,13 +950,15 @@ static void usage(void){
             "[-L level] [-T tone Hz] [-v]\n"
             "skypluto-dab [-b kbit/s] [-s service] [-e ensemble] [-i service id hex] [-d DLS text] [-x outside.conf] ...   "
             "(without a layout file)\n"
+            "skypluto-dab -I tcp://host:port | tcp://:port | port [-S status file] [-g gain] [-L level] [-v]   "
+            "(EDI from an external multiplexer)\n"
             "skypluto-dab -f in.f32 -o phases.bin [-p audio clock ppm] [-n seconds] [-X recorded.zmq] ...   "
             "(simulation, no hardware)\n");
 }
 
 int main(int argc, char **argv){
     int c;
-    while ((c = getopt(argc, argv, "m:b:s:e:i:d:t:P:E:D:x:X:R:W:g:L:T:S:vf:o:p:n:h")) != -1){
+    while ((c = getopt(argc, argv, "m:b:s:e:i:d:t:P:E:D:x:X:R:W:g:L:T:S:I:vf:o:p:n:h")) != -1){
         switch (c){
         case 'm': o_muxfile = optarg; break;
         case 'b': o_kbps = atoi(optarg); break;
@@ -879,6 +974,7 @@ int main(int argc, char **argv){
         case 'T': o_tone = atof(optarg); break;
         case 'i': o_sid = (unsigned)strtoul(optarg, NULL, 16) & 0xFFFF; break;
         case 'S': o_status = optarg; break;
+        case 'I': o_edi = optarg; break;
         case 'x': o_extconf = optarg; break;
         case 'X': o_simstream = optarg; break;
         case 'R': o_simnext = optarg; break;
@@ -892,7 +988,9 @@ int main(int argc, char **argv){
         }
     }
     // the layout: from the file, or one service from the options (plus an outside one from -x)
-    if (o_muxfile){
+    if (o_edi){
+        // the multiplexer sends the layout: nothing of our own
+    } else if (o_muxfile){
         char err[160];
         struct stat st;
         if (mux_read(o_muxfile, &g_mux, err, sizeof err)){
@@ -934,22 +1032,36 @@ int main(int argc, char **argv){
     dab_motdir_init(&g_spi, DAB_SPI_XPAD_APP, (unsigned)time(NULL) * 7u);
     if (o_paddump && !(g_paddump = fopen(o_paddump, "wb"))) perror(o_paddump);
     g_local = mux_local(&g_mux);
-    g_tone = tone_of(&g_mux, g_local);
+    g_tone = o_edi ? 0.0 : tone_of(&g_mux, g_local);
     if (g_local >= 0 && local_encoder(g_mux.s[g_local].kbps, g_mux.s[g_local].mp2)){
         fprintf(stderr, "encoder: bad configuration\n");
         return 2;
     }
     for (int i = 0; i < g_mux.n; i++)
         if (g_mux.s[i].src == MUX_SRC_ZMQ && !g_rt[i].x) g_rt[i].x = open_stream(&g_mux.s[i]);
-    dab_ensemble ens;
-    mux_to_ens(&g_mux, &ens);
-    g_mod = dab_mod_open(&ens);
-    if (!g_mod){
-        fprintf(stderr, "multiplex: bad configuration\n");
-        return 2;
+    if (o_edi){
+        if (o_simin){
+            fprintf(stderr, "EDI input and simulation do not go together\n");
+            return 2;
+        }
+        g_edi = edi_open(o_edi);
+        g_mod = g_edi ? dab_mod_open_edi() : NULL;
+        if (!g_mod){
+            fprintf(stderr, "EDI: bad address \"%s\" (tcp://host:port connects, tcp://:port or port listens)\n", o_edi);
+            return 2;
+        }
+        fprintf(stderr, "EDI input %s\n", o_edi);
+    } else {
+        dab_ensemble ens;
+        mux_to_ens(&g_mux, &ens);
+        g_mod = dab_mod_open(&ens);
+        if (!g_mod){
+            fprintf(stderr, "multiplex: bad configuration\n");
+            return 2;
+        }
     }
     dab_mod_set_phases_only(g_mod, 1); // the FPGA does the OFDM
-    log_mux("multiplex", &g_mux);
+    if (!o_edi) log_mux("multiplex", &g_mux);
     g_pcm = calloc(SF_SAMPLES * 2, sizeof(float));
     rs_init();
     signal(SIGINT, on_signal);
@@ -1042,8 +1154,18 @@ int main(int argc, char **argv){
     g_reg = (volatile uint32_t *)m;
     if (o_level >= 0) wr(R_LEVEL, (uint32_t)o_level);
     wr(R_DAB, (uint32_t)(0x3 | (o_gain << 2))); // DAB mode with the OFDM block in reset: no output until the first frame is ready
-    for (int i = 0; i < 2; i++)
-        if (produce_superframe() < 0) return 1;
+    if (g_edi){
+        // two transmission frames of the multiplexer before the OFDM block starts; without a multiplexer after 5 s: empty ones
+        // (the FIC without services), so that the carrier is there and receivers can sync as soon as it connects
+        for (int t = 0; t < 1000 && ph_fill() < 2 * FRAME_WORDS; t++){
+            produce_edi();
+            usleep(5000);
+        }
+        while (ph_fill() < 2 * FRAME_WORDS) edi_push_empty();
+        g_edi_primed = 1;
+    } else
+        for (int i = 0; i < 2; i++)
+            if (produce_superframe() < 0) return 1;
     wr(R_DAB, (uint32_t)(0x1 | (o_gain << 2))); // DAB mode
     while (rd(R_AUDCNT)) (void)rd(R_AUDIO);     // stale audio
     if (g_local >= 0 && g_tone > 0) fprintf(stderr, "test tone %.0f Hz left, %.0f Hz right (-12 dBFS)\n", g_tone, 1.5 * g_tone);
@@ -1106,7 +1228,14 @@ int main(int argc, char **argv){
                 pthread_mutex_unlock(&g_rt_lock);
                 fprintf(sf, "fifo=%u uf=%u rst=%u aud=%u ppm=%+.0f sil=%u cpu=%.0f svc=%d cu=%d", rd(R_PHASE) & 0x3FFF,
                         atomic_load(&st_underflow), atomic_load(&st_resets), aud_fill(), g_ppm_now, atomic_load(&st_silence),
-                        100 * (g_t_enc + g_t_mod) / t, nsvc, cu);
+                        100 * (g_t_enc + g_t_mod) / t, g_edi ? 0 : nsvc, g_edi ? dab_mod_cu_used(g_mod) : cu);
+                if (g_edi){ // EDI: connected / frames received / waiting / dropped / repeated / empty / bad CRC / jumps / peer
+                    edi_stats es;
+                    edi_get_stats(g_edi, &es);
+                    fprintf(sf, " edi=%d/%lu/%u/%lu/%u/%u/%lu/%lu/%s", es.connected, es.frames, es.fill,
+                            es.dropped + atomic_load(&st_edi_drop), atomic_load(&st_edi_rep), atomic_load(&st_edi_empty),
+                            es.bad_crc, es.gaps, es.peer);
+                }
                 if (g_chg_cif >= 0) fprintf(sf, " chg=%d", g_chg_cif);
                 if (sls_on) fprintf(sf, " sls=%d/%d/%d", g_sls_count, g_sls_cur, atomic_load(&g_sls_busy));
                 if (o_epgdir) // SPI carousel: objects / turns started / bytes per turn

@@ -306,6 +306,24 @@ skypluto`, at most 48 kB) → `OK <n> programme rules stored; EPG <state>` or `E
 Switching to DAB: `E 0` → `F <channel>` → the encoder's I2S to 48 kHz stereo → `M DAB` → `E 1`. Back: `E 0` → `M FM` → I2S to
 MPX 192 kHz → `F <FM frequency>` → `E 1`. After a restart of the Pluto (see `up`), send `M` with the rest. The D settings are stored on the Pluto (the layout): send them only when they are changed in the encoder's menu, not at a resync, or they undo what was set in the web interface.
 
+### 4b-2. DAB from an external multiplexer (EDI over TCP)
+
+| Command | Effect |
+|---|---|
+| `DEDI <address>` | DAB takes the whole ensemble from an external multiplexer over EDI (ETSI TS 102 693, AF packets over TCP) instead of the layout of this unit. `tcp://host:port` connects to a multiplexer that listens (ODR-DabMux does), `tcp://:port` or just `port` waits for a multiplexer that connects. Stored in `/mnt/jffs2/dab-edi.conf`; a running DAB program restarts (receivers lose the ensemble for about 2 s). |
+| `DEDI off` | Back to the layout (`DMX…`, `DSV`, `DLS`, slides, EPG). |
+| `?DEDI` | `src=<address>` or `src=off` |
+
+Mode I only; the multiplexer's FIC (labels, services, date and time) goes on the air as it is, with EEP-A/B and UEP sub-channels
+at the addresses it says. The time stamp (TIST) is ignored: this is one transmitter, not a single frequency network. While EDI is
+on, the layout, labels, DLS, slideshow and EPG commands have no effect on the air. The clock of the multiplexer and the transmitter
+differ a little: a frame is repeated or dropped now and then (counters below); without a multiplexer the carrier stays on with
+frames that only hold the FIC.
+
+`?DAB` then carries, besides the usual keys, `edi=<connected>/<frames>/<waiting>/<dropped>/<repeated>/<empty>/<bad CRC>/<jumps>/<peer>`
+(frames = CIFs received, waiting = CIFs queued, repeated = transmission frames repeated, empty = FIC-only frames sent,
+jumps = breaks in the frame count). `svc=` is 0 and `cu=` the capacity units the multiplexer uses.
+
 ### 4c. DRM+ (bitstream B1D00027 and later)
 
 `M DRM` selects DRM+ (robustness mode E, 100 kHz channel, ETSI ES 201 980) next to `M FM` and `M DAB`. It answers `ERR nobit`

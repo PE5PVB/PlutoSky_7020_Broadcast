@@ -94,7 +94,7 @@ static void on_frame(void *ctx, const edi_frame *f){
 }
 
 int main(void){
-    const svc layout[3] = { { 64, 3 }, { 96, 6 }, { 32, 4 } }; // 3A, 2B, 4A
+    const svc layout[3] = { { .kbps = 64, .prot = 3 }, { .kbps = 96, .prot = 6 }, { .kbps = 32, .prot = 4 } }; // 3A, 2B, 4A
     svc sv[3];
     dab_ensemble ens;
     memset(&ens, 0, sizeof ens);

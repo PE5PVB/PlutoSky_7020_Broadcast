@@ -2455,6 +2455,39 @@ static int drm_conf_save(void){
         return -1;
     return rename(DRM_CONF ".new", DRM_CONF);
 }
+// EDI input for DAB (skypluto-dab -I): an external multiplexer supplies the whole ensemble; "" = off (the layout above is used).
+// "tcp://host:port" connects to the multiplexer, "tcp://:port" or a bare port waits for it.
+#define DAB_EDI_CONF "/mnt/jffs2/dab-edi.conf"
+static char dab_edi[96] = "";
+static void dab_edi_load(void){
+    FILE *f = fopen(DAB_EDI_CONF, "r");
+    if (!f)
+        return;
+    char b[96] = "";
+    if (fgets(b, sizeof b, f)){
+        b[strcspn(b, "\r\n")] = 0;
+        snprintf(dab_edi, sizeof dab_edi, "%s", b);
+    }
+    fclose(f);
+}
+static int dab_edi_save(void){
+    FILE *f = fopen(DAB_EDI_CONF ".new", "w");
+    if (!f)
+        return -1;
+    fprintf(f, "%s\n", dab_edi);
+    if (fclose(f) != 0)
+        return -1;
+    return rename(DAB_EDI_CONF ".new", DAB_EDI_CONF);
+}
+// only what an address needs; the program is started without a shell, but the file is read back
+static int dab_edi_valid(const char *a){
+    if (!*a || strlen(a) > 80)
+        return 0;
+    for (const char *c = a; *c; c++)
+        if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || strchr(".:/-_", *c)))
+            return 0;
+    return 1;
+}
 static mux_conf dmux;  // the layout (as in DAB_MUX)
 static pid_t dab_pid = -1;
 static double dab_next = 0.0;  // earliest (re)start of the program
@@ -2935,6 +2968,8 @@ static void dab_start(void){
             execv(av[0], av);
             _exit(127);
         }
+        if (dab_edi[0])  // the multiplexer sends the ensemble, the layout, DLS, slides and EPG of ours do not apply
+            execl(DAB_BIN, DAB_BIN, "-v", "-I", dab_edi, "-S", DAB_STATUS, (char *)NULL);
         execl(DAB_BIN, DAB_BIN, "-v", "-m", DAB_MUX, "-t", DAB_DLS, "-P", DAB_SLS, "-E", EPG_DIR, "-S", DAB_STATUS, "-T", tone,
               (char *)NULL);
         _exit(127);
@@ -2945,6 +2980,9 @@ static void dab_start(void){
     }
     dab_pid = p;
     dab_run_drm = dab_drm;
+    if (dab_edi[0] && !dab_drm)
+        fprintf(stderr, "   -> DAB started (EDI input %s)\n", dab_edi);
+    else
     fprintf(stderr, "   -> DAB started (%d services, %d CU, \"%s\"%s)\n", dmux.n, mux_cu_total(&dmux), dmux.label,
             dab_tone ? ", test tone" : "");
     fflush(stderr);
@@ -3271,6 +3309,12 @@ static void handle(char *line){
         if (!strcmp(cmd, "?D3")){
             char rb[64];
             snprintf(rb, sizeof rb, "m=%c o=%d q=%d p=%d s=%d l=%d\n", 'A' + d3_mode, d3_occ, d3_q, d3_p, d3_s, d3_l);
+            tx_str(rb);
+            return;
+        }
+        if (!strcmp(cmd, "?DEDI")){
+            char rb[120];
+            snprintf(rb, sizeof rb, "src=%s\n", dab_edi[0] ? dab_edi : "off");
             tx_str(rb);
             return;
         }
@@ -4948,6 +4992,40 @@ static void handle(char *line){
         }
         return;
     }
+    // DEDI <address>|off: DAB from an external multiplexer over EDI/TCP (ETSI TS 102 693) instead of the layout, stored in DAB_EDI_CONF;
+    // the running DAB program restarts for a change. tcp://host:port connects to the multiplexer (ODR-DabMux listens), tcp://:port or
+    // just a port waits for it. While it is on, the layout, DLS, slides and EPG commands have no effect on the air. ?DEDI: src=<address>|off;
+    // the program's status line (?DAB) then has edi=<connected>/<frames>/<waiting>/<dropped>/<repeated>/<empty>/<bad CRC>/<jumps>/<peer>
+    if (!strcmp(cmd, "DEDI")){
+        if (!has_dab){
+            tx_str("ERR nobit\n");
+            return;
+        }
+        char v[96];
+        snprintf(v, sizeof v, "%s", arg);
+        if (!strcmp(v, "off"))
+            v[0] = 0;
+        else if (!dab_edi_valid(v)){
+            tx_str("ERR range\n");
+            return;
+        }
+        if (!strcmp(v, dab_edi)){
+            tx_str("OK\n");
+            return;
+        }
+        char old[96];
+        snprintf(old, sizeof old, "%s", dab_edi);
+        snprintf(dab_edi, sizeof dab_edi, "%s", v);
+        if (dab_edi_save() != 0){
+            snprintf(dab_edi, sizeof dab_edi, "%s", old);
+            tx_str("ERR io\n");
+            return;
+        }
+        tx_str("OK\n");
+        if (dab_mode && !dab_drm)
+            dab_restart();
+        return;
+    }
     // DRM+ settings (bitstream B1D00027 and later), stored in DRM_CONF; the running program restarts for a change:
     //   DRQ 4|16     MSC constellation          DRP 0..3   protection level (more robust, less capacity, at 0)
     //   DRA 1|2      audio mono or stereo       DRL 0..15  language of the service (table 18)
@@ -5806,6 +5884,7 @@ int main(int argc, char **argv){
     if (has_dab){
         dab_mux_load();
         epg_load();
+        dab_edi_load();
     }
     if (has_dab){  // start in FM (a DAB program of an earlier daemon has ended with it)
         wr(0x64, 0x2);
