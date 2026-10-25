@@ -6,7 +6,8 @@
 
 #include <stdint.h>
 
-typedef struct { float re, im; } drm30_cf;
+#include "drm_e.h"
+typedef drm_cf drm30_cf;
 
 enum { DRM30_A = 0, DRM30_B, DRM30_C, DRM30_D };
 // cell kinds
