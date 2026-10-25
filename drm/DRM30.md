@@ -21,8 +21,9 @@ with D = 5 for A..D), the audio super frame container.  What differs:
 
 1. **Tables** (done): `tools/gen_drm30_tables.py` -> `src/drm30_tables.h` (frequency, time and FAC cell positions, gain reference
    matrices), read from the text of the standard.
-2. Parameters and grid of A..D (carriers per spectrum occupancy 0..5, unused carriers, power boosts, pilot phases) with a
-   self-check against the cell counts of tables 41..44.
+2. **Grid of A..D** (done): `src/drm30.[ch]`, carriers per spectrum occupancy 0..5, unused carriers, power boosts, pilot phases, FAC and
+   SDC cells. `tests/test_drm30_grid.c`: the number of MSC cells per super frame is equal to tables 41..44 for all 16
+   configurations of the standard.
 3. Coding: 64-QAM (three levels), code rate tables 30, 32, 36, 37, 39, unequal error protection, FAC/SDC/MSC cell mapping.
 4. Content: FAC and SDC for A..D (spectrum occupancy, interleaver depth, audio at 24 kHz without SBR).
 5. OFDM at 48 kHz and an interpolator to the 3.072 MS/s of the DMA path, and the check with the independent receiver
