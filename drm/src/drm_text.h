@@ -10,7 +10,7 @@
 #define DRMT_MAXTEXT  128                    // bytes of text (8 segments of 16)
 #define DRMT_MAXPIECE (8 * (1 + (2 + 16 + 2 + 3) / 4))
 
-typedef struct {
+typedef struct drm_text {
     uint8_t piece[DRMT_MAXPIECE][DRMT_PIECE];  // the cycle: for every segment a marker (0xFF x 4) and its pieces
     int n, pos;                                // pieces in the cycle (0: no text, then zeros are sent), next piece
     int toggle;                                // toggles for every new text

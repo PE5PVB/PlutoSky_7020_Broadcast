@@ -28,13 +28,14 @@ int main(int argc, char **argv){
     if (mono)
         for (long i = 0; i + 1 < nin; i += 2) in[i] = in[i + 1] = 0.5f * (in[i] + in[i + 1]);
     NeAACDecHandle h = NeAACDecOpen();
-    if (NeAACDecInitDRM(&h, 48000, mono ? DRMCH_MONO : DRMCH_STEREO)) return 2;
+    if (NeAACDecInitDRM(&h, getenv("DRM_SR") ? (unsigned long)atol(getenv("DRM_SR")) : 48000, mono ? DRMCH_MONO : DRMCH_STEREO)) return 2;
     long nout = 0;
     int errs = 0, nsuper = 0;
-    for (long l = first; l + 1 < nl; l += 2){
+    const int per = getenv("DRM_SR") && atol(getenv("DRM_SR")) == 24000 ? 1 : 2;   // logical frames per audio super frame: 1 in modes A..D, 2 in mode E
+    for (long l = first; l + per - 1 < nl; l += per){
         uint8_t frames[DRMA_FRAMES][DRMA_MAXF];
         int len[DRMA_FRAMES];
-        if (drm_audio_parse(lg + (size_t)l * pb, 2 * pb, frames, len) != DRMA_FRAMES){ errs++; continue; }
+        if (drm_audio_parse(lg + (size_t)l * pb, per * pb, frames, len) != DRMA_FRAMES){ errs++; continue; }
         for (int f = 0; f < DRMA_FRAMES; f++){
             NeAACDecFrameInfo info;
             static int16_t obuf[4 * 960 * 2];

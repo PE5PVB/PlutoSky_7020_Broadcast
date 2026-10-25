@@ -2398,7 +2398,37 @@ static void set_level(double dbm){
 static int has_dab = 0, dab_restarts = 0, dab_tone = 0;
 // DRM+ (bitstream B1D00027 and later): the same program slot runs skypluto-drm instead of skypluto-dab (dab_drm), 70..6000 MHz
 #define DRM_BIN    "/mnt/jffs2/skypluto-drm"
-static int has_drm = 0, dab_drm = 0, dab_run_drm = 0;
+static int has_drm = 0, dab_drm = 0, dab_run_drm = 0;   // dab_drm: 0 = DAB, 1 = DRM+, 2 = DRM30 (the program slot runs the other program)
+// DRM30 (robustness modes A..D): its own program and settings (mode, spectrum occupancy, MSC constellation 16|64, protection, SDC 4|16, long interleaving)
+#define DRM30_BIN  "/mnt/jffs2/skypluto-drm30"
+#define DRM30_CONF "/mnt/jffs2/drm30.conf"
+static int d3_mode = 1, d3_occ = 3, d3_q = 64, d3_p = 2, d3_s = 4, d3_l = 0;   // mode 0..3 = A..D
+// does the combination exist: A and B have all six occupancies, C and D only 3 (10 kHz) and 5 (20 kHz); 16-QAM has two protection levels, 64-QAM four
+static int d3_valid(int mode, int occ, int q, int p, int sq){
+    if (mode < 0 || mode > 3 || occ < 0 || occ > 5 || (mode >= 2 && occ != 3 && occ != 5)) return 0;
+    if (q != 16 && q != 64) return 0;
+    if (p < 0 || p > (q == 16 ? 1 : 3)) return 0;
+    return sq == 4 || sq == 16;
+}
+static void d3_conf_load(void){
+    FILE *f = fopen(DRM30_CONF, "r");
+    if (!f)
+        return;
+    int m, o, q, p, sq, l;
+    if (fscanf(f, "%d %d %d %d %d %d", &m, &o, &q, &p, &sq, &l) == 6 && d3_valid(m, o, q, p, sq) && (l == 0 || l == 1)){
+        d3_mode = m; d3_occ = o; d3_q = q; d3_p = p; d3_s = sq; d3_l = l;
+    }
+    fclose(f);
+}
+static int d3_conf_save(void){
+    FILE *f = fopen(DRM30_CONF ".new", "w");
+    if (!f)
+        return -1;
+    fprintf(f, "%d %d %d %d %d %d\n", d3_mode, d3_occ, d3_q, d3_p, d3_s, d3_l);
+    if (fclose(f) != 0)
+        return -1;
+    return rename(DRM30_CONF ".new", DRM30_CONF);
+}
 // DRM+ settings (stored): MSC constellation (4 or 16), protection level 0..3, audio channels (1 or 2), language 0..15
 #define DRM_CONF   "/mnt/jffs2/drm.conf"
 static int drm_q = 4, drm_p = 3, drm_ch = 2, drm_lang = 4;
@@ -2852,9 +2882,20 @@ static void dab_start(void){
             snprintf(ap, sizeof ap, "%d", drm_p);
             snprintf(al, sizeof al, "%d", drm_lang);
             snprintf(at, sizeof at, "%d", li >= 0 ? dmux.s[li].pty : 0);  // the programme type of the layout (DPT)
-            char *av[24];
+            char *av[40];
             int n = 0;
-            av[n++] = DRM_BIN;
+            char d3m[4], d3o[4], d3q[4], d3p[4], d3s[4];
+            if (dab_drm == 2){   // DRM30: the options of its own program in front
+                snprintf(d3m, sizeof d3m, "%c", 'A' + d3_mode);
+                snprintf(d3o, sizeof d3o, "%d", d3_occ);
+                snprintf(d3q, sizeof d3q, "%d", d3_q);
+                snprintf(d3p, sizeof d3p, "%d", d3_p);
+                snprintf(d3s, sizeof d3s, "%d", d3_s);
+                aq[0] = ap[0] = 0;
+                snprintf(aq, sizeof aq, "%s", d3q);
+                snprintf(ap, sizeof ap, "%s", d3p);
+            }
+            av[n++] = dab_drm == 2 ? DRM30_BIN : DRM_BIN;
             av[n++] = "-v";
             av[n++] = "-S";
             av[n++] = DAB_STATUS;
@@ -2872,6 +2913,16 @@ static void dab_start(void){
             av[n++] = al;
             av[n++] = "-t";
             av[n++] = at;
+            if (dab_drm == 2){
+                av[n++] = "-M";
+                av[n++] = d3m;
+                av[n++] = "-O";
+                av[n++] = d3o;
+                av[n++] = "-d";
+                av[n++] = d3s;
+                if (d3_l)
+                    av[n++] = "-L";
+            }
             if (drm_ch == 1)
                 av[n++] = "-m";
             av[n++] = "-x";  // the text message: the same text as the DAB dynamic label (DLS)
@@ -2881,7 +2932,7 @@ static void dab_start(void){
                 av[n++] = tone;
             }
             av[n] = NULL;
-            execv(DRM_BIN, av);
+            execv(av[0], av);
             _exit(127);
         }
         execl(DAB_BIN, DAB_BIN, "-v", "-m", DAB_MUX, "-t", DAB_DLS, "-P", DAB_SLS, "-E", EPG_DIR, "-S", DAB_STATUS, "-T", tone,
@@ -3151,6 +3202,12 @@ static void handle(char *line){
             tx_str(rb);
             return;
         }
+        if (!strcmp(cmd, "?D3")){
+            char rb[64];
+            snprintf(rb, sizeof rb, "m=%c o=%d q=%d p=%d s=%d l=%d\n", 'A' + d3_mode, d3_occ, d3_q, d3_p, d3_s, d3_l);
+            tx_str(rb);
+            return;
+        }
         if (!strcmp(cmd, "?DRM")){
             const int li = mux_local(&dmux);
             char rb[96];
@@ -3185,7 +3242,7 @@ static void handle(char *line){
             sl[strcspn(sl, "\r\n")] = 0;
             int li = mux_local(&dmux);
             static char rb[800];
-            snprintf(rb, sizeof rb, "m=%s br=%d cod=%s src=%s run=%d rs=%d%s%s\n", dab_drm ? "DRM" : "DAB", li >= 0 ? dmux.s[li].kbps : 0,
+            snprintf(rb, sizeof rb, "m=%s br=%d cod=%s src=%s run=%d rs=%d%s%s\n", dab_drm == 2 ? "DRM30" : dab_drm ? "DRM" : "DAB", li >= 0 ? dmux.s[li].kbps : 0,
                      li >= 0 && dmux.s[li].mp2 ? "mp2" : "aac",
                      li < 0                                         ? "none"
                      : (dab_tone || dmux.s[li].src == MUX_SRC_TONE) ? "tone"
@@ -4343,9 +4400,9 @@ static void handle(char *line){
                 return;
             }
             tx_str("OK\n");
-            if (dab_mode && dab_drm)
+            if (dab_mode && dab_drm == 1)
                 return;
-            if (dab_mode){  // from DAB to DRM+
+            if (dab_mode){  // from DAB (or DRM30) to DRM+
                 dab_drm = 1;
                 dab_stop();
                 dab_restarts = 0;
@@ -4364,6 +4421,45 @@ static void handle(char *line){
             if (tx_bw_khz < DAB_TB_KHZ)
                 tb_set_now(DAB_TB_KHZ);
             fprintf(stderr, "   -> DRM+ mode\n");
+            fflush(stderr);
+            return;
+        }
+        // M DRM30: DRM30 (robustness modes A..D, settings D3M D3O D3Q D3P D3S D3L), program skypluto-drm30; carrier (the DC reference) 70..6000 MHz
+        if (!strcmp(arg, "DRM30")){
+            if (!has_drm){
+                tx_str("ERR nobit\n");
+                return;
+            }
+            if (access(DRM30_BIN, X_OK) != 0){
+                tx_str("ERR nodab\n");
+                return;
+            }
+            if (last_f < 70000000LL || last_f > 6000000000LL){
+                tx_str("ERR band\n");
+                return;
+            }
+            tx_str("OK\n");
+            if (dab_mode && dab_drm == 2)
+                return;
+            if (dab_mode){  // from DAB or DRM+ to DRM30
+                dab_drm = 2;
+                dab_stop();
+                dab_restarts = 0;
+                dab_next = mono();
+                fprintf(stderr, "   -> DRM30 mode (from DAB/DRM+)\n");
+                fflush(stderr);
+                return;
+            }
+            dab_drm = 2;
+            dab_mode = 1;
+            dab_restarts = 0;
+            dab_next = mono();
+            if (m_pid > 0)
+                measure_finish();  // the running mask/ALC measurement assumes FM
+            dab_tb_fm = tx_bw_khz;
+            if (tx_bw_khz < DAB_TB_KHZ)
+                tb_set_now(DAB_TB_KHZ);
+            fprintf(stderr, "   -> DRM30 mode\n");
             fflush(stderr);
             return;
         }
@@ -4815,6 +4911,50 @@ static void handle(char *line){
         }
         tx_str("OK\n");
         if (dab_mode && dab_drm)
+            dab_restart();
+        return;
+    }
+    // DRM30 settings, stored in DRM30_CONF; the running program restarts for a change:
+    //   D3M A|B|C|D  robustness mode      D3O 0..5  spectrum occupancy (4,5 5 9 10 18 20 kHz; C and D only 3 and 5)
+    //   D3Q 16|64    MSC constellation    D3P 0..3  protection level (0..1 for 16-QAM)   D3S 4|16  SDC constellation   D3L 0|1  long interleaving (2 s)
+    // The audio (mono or stereo DRA, language DRL, text from DLS, label DSV, programme type DPT) is shared with DRM+. ?D3: m= o= q= p= s= l=
+    if (!strcmp(cmd, "D3M") || !strcmp(cmd, "D3O") || !strcmp(cmd, "D3Q") || !strcmp(cmd, "D3P") || !strcmp(cmd, "D3S") || !strcmp(cmd, "D3L")){
+        if (!has_drm){
+            tx_str("ERR nobit\n");
+            return;
+        }
+        int m = d3_mode, o = d3_occ, q = d3_q, p = d3_p, sq = d3_s, l = d3_l;
+        char *e;
+        long v = cmd[2] == 'M' ? (arg[0] >= 'A' && arg[0] <= 'D' && !arg[1] ? arg[0] - 'A' : -1) : strtol(arg, &e, 10);
+        if (cmd[2] != 'M' && (e == arg || *e))
+            v = -1;
+        if (v < 0){
+            tx_str("ERR range\n");
+            return;
+        }
+        switch (cmd[2]){
+        case 'M': m = (int)v; break;
+        case 'O': o = (int)v; break;
+        case 'Q': q = (int)v; if (q == 16 && p > 1) p = 1; break;
+        case 'P': p = (int)v; break;
+        case 'S': sq = (int)v; break;
+        default: l = (int)v; break;
+        }
+        if (!d3_valid(m, o, q, p, sq) || l > 1){
+            tx_str("ERR range\n");
+            return;
+        }
+        if (m == d3_mode && o == d3_occ && q == d3_q && p == d3_p && sq == d3_s && l == d3_l){
+            tx_str("OK\n");
+            return;
+        }
+        d3_mode = m; d3_occ = o; d3_q = q; d3_p = p; d3_s = sq; d3_l = l;
+        if (d3_conf_save() != 0){
+            tx_str("ERR io\n");
+            return;
+        }
+        tx_str("OK\n");
+        if (dab_mode && dab_drm == 2)
             dab_restart();
         return;
     }
@@ -5593,8 +5733,10 @@ int main(int argc, char **argv){
         has_mask = (id >= 0xB1D00026u && id <= 0xB1D000FFu);
         has_drm = (id >= 0xB1D00027u && id <= 0xB1D000FFu);
     }
-    if (has_drm)
+    if (has_drm){
         drm_conf_load();
+        d3_conf_load();
+    }
     if (has_dab){
         dab_mux_load();
         epg_load();

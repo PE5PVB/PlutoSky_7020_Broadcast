@@ -92,10 +92,11 @@ def main():
         for i in range(0, len(x) - nfft, nfft):
             acc += np.abs(np.fft.fft(x[i:i + nfft] * np.hanning(nfft))) ** 2
         fr = np.fft.fftfreq(nfft, 1 / fs0)
-        m = np.abs(fr - a.lo_offset) < 40e3
+        m = np.abs(fr - a.lo_offset - 0.5 * (kmin + kmax) * FS / nu) < 40e3
         pw = acc[m] - np.median(acc)
         pw[pw < 0] = 0
         fc = float(np.sum(fr[m] * pw) / np.sum(pw))
+        fc -= 0.5 * (kmin + kmax) * FS / nu              # the carriers are not centred on the reference (DC) carrier: -110..350 in mode A, 20 kHz
         x = x * np.exp(-2j * np.pi * fc / fs0 * np.arange(len(x))).astype(np.complex64)
     else:
         x = np.fromfile(a.signal, np.complex64)
@@ -117,11 +118,15 @@ def main():
     y = y * np.exp(-2j * np.pi * cfo / FS * np.arange(len(y))).astype(np.complex64)
     ks = np.arange(kmin, kmax + 1)
     nsym = (len(y) - k0 - S - 8) // S
-    X = np.zeros((nsym, nk), complex)
+    Fall = np.zeros((nsym, nu), complex)
     for j in range(nsym):
         i0 = k0 + j * S + ng - EARLY                  # a few samples early: inside the guard interval, a known time shift
-        F = np.fft.fft(y[i0:i0 + nu].astype(complex)) / nu
-        X[j] = F[ks % nu] * np.exp(2j * np.pi * ks * EARLY / nu)
+        Fall[j] = np.fft.fft(y[i0:i0 + nu].astype(complex)) / nu
+
+    def carriers(d):
+        """the cells if the whole signal is d carriers higher than assumed (an integer part of the carrier offset)"""
+        return Fall[:, (ks + d) % nu] * np.exp(2j * np.pi * (ks + d) * EARLY / nu)
+    X = carriers(0)
     P, isp = pilots(mode, occ, tab)
     slopes = np.linspace(-0.45, 0.45, 91)
 
@@ -149,6 +154,25 @@ def main():
         mk = isp[s]
         v = fit(X[j], mk, P[s])
         return v[0] / (np.sqrt(np.sum(np.abs(X[j][mk]) ** 2)) * np.sqrt(np.sum(np.abs(P[s][mk]) ** 2)) + 1e-12)
+
+    # the integer part of the carrier offset: the shift of the carriers with the best time-reference score
+    mt0 = np.zeros(nk, bool)
+    for k in tab['tk'][('ABCD'.index(mode)) * 21:('ABCD'.index(mode)) * 21 + tab['nt'][('ABCD'.index(mode))]]:
+        mt0[k - kmin] = True
+    best_d = (-1.0, 0)
+    for d in range(-12, 13):
+        Xd = carriers(d)
+        sc_d = []
+        for j in range(min(nsym, 3 * ns)):
+            h = Xd[j][mt0] * np.conj(P[0][mt0])
+            kk = ks[mt0]
+            v = max(abs(np.sum(h * np.exp(-1j * b * kk))) for b in slopes[::3])
+            sc_d.append(v / (np.sqrt(np.sum(np.abs(Xd[j][mt0]) ** 2)) * np.sqrt(np.sum(np.abs(P[0][mt0]) ** 2)) + 1e-12))
+        if max(sc_d) > best_d[0]:
+            best_d = (max(sc_d), d)
+    if best_d[1]:
+        print('integer carrier offset: %+d carriers (%+.1f Hz), time-reference score %.3f' % (best_d[1], best_d[1] * FS / nu, best_d[0]))
+        X = carriers(best_d[1])
 
     # frame start: the symbols with time references (s = 0) have the most pilots
     mt = np.zeros(nk, bool)

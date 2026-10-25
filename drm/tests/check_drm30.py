@@ -4,7 +4,8 @@
 time-frequency grid itself (only the pilot and FAC tables of drm30_tables.h are read), takes the FAC, SDC and MSC cells out of it and decodes
 them (CRCs, and the MSC to the bytes of the logical frames, which must be equal to the payload).
 
-  check_drm30.py <cells.cf32> <payload.bin> <mode A..D> <occupancy> <msc qam 16|64> <prot> <sdc qam 4|16> <long 0|1>
+  check_drm30.py <cells.cf32> <payload.bin|-> <mode A..D> <occupancy> <msc qam 16|64> <prot> <sdc qam 4|16> <long 0|1> [logical.bin]
+with '-' as payload (a capture) the frames are not compared, only the CRCs are checked and the decoded logical frames go to logical.bin.
 """
 import os
 import re
@@ -119,7 +120,8 @@ def main():
     nk = kmax - kmin + 1
     data = np.fromfile(cells_f, np.complex64).reshape(-1, 3 * ns, nk)
     nsf = len(data)
-    pay = np.fromfile(pay_f, np.uint8)
+    pay = np.fromfile(pay_f, np.uint8) if pay_f != '-' else None
+    outf = open(sys.argv[9], 'wb') if len(sys.argv) > 9 else None
     nsfa = NSFA[mode][occ]
     nmux, nl = nsfa // 3, nsfa % 3
     levels = 2 if qam == 16 else 3
@@ -127,8 +129,9 @@ def main():
     avail = 2 * nmux - 12
     L = sum(rx * (avail // ry) for rx, ry in rates)
     pb = L // 8
-    pay = pay[:nsf * 3 * pb]                 # a receiver may lose the last super frame
-    assert len(pay) == nsf * 3 * pb, (len(pay), nsf, pb)
+    if pay is not None:
+        pay = pay[:nsf * 3 * pb]             # a receiver may lose the last super frame
+        assert len(pay) == nsf * 3 * pb, (len(pay), nsf, pb)
     ok = True
     # grid consistency: the number of data cells per super frame is the one of tables 41..44
     ndata = int((kind == 0).sum())
@@ -191,7 +194,9 @@ def main():
         x = decode_block(z, L, levels, rates, False)
         by = np.packbits(x ^ C.prbs(L))
         ntot += 1
-        nok += np.array_equal(by[:pb], pay[n * pb:(n + 1) * pb])
+        if outf:
+            outf.write(by[:pb].tobytes())
+        nok += True if pay is None else np.array_equal(by[:pb], pay[n * pb:(n + 1) * pb])
     print('multiplex frames decoded equal to the payload: %d of %d' % (nok, ntot))
     ok &= nok == ntot and ntot > 0
     print('PASS' if ok else 'FAIL')

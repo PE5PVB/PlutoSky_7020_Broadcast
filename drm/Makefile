@@ -26,7 +26,10 @@ $(BUILD)/skypluto-drm: app/skypluto_drm.c src/drm_audio.c $(SRC) $(AAC) src/drm_
 
 # DRM30 (robustness modes A..D)
 SRC30   := src/drm30.c src/drm30_mod.c src/drm30_ofdm.c src/drm_e.c src/drm_code.c
-drm30: $(BUILD)/test_drm30_grid $(BUILD)/drm30_tx_cells
+drm30: $(BUILD)/test_drm30_grid $(BUILD)/drm30_tx_cells $(BUILD)/skypluto-drm30
+
+$(BUILD)/skypluto-drm30: app/skypluto_drm30.c src/drm_audio.c src/drm_text.c $(SRC30) $(AAC) | $(BUILD)
+	$(CC) $(CFLAGS) app/skypluto_drm30.c src/drm_audio.c src/drm_text.c $(SRC30) $(AAC) -o $@ $(LDFLAGS) $(LDLIBS) -lpthread
 
 $(BUILD)/test_drm30_grid: tests/test_drm30_grid.c src/drm30.c src/drm30_tables.h | $(BUILD)
 	$(CC) $(CFLAGS) tests/test_drm30_grid.c src/drm30.c -o $@ $(LDLIBS)
