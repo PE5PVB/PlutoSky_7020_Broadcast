@@ -341,6 +341,11 @@ re-sends `E`/`F`/`M` within seconds when its state differs); remove the file to 
 
 ## 5. What is automatic and fixed (not in the protocol)
 
+**Watchdog of the DAC data source.** The signal of the FPGA exciter reaches the DAC through the DMA path of the AD9361 core; the core only selects it (register
+`0x418`/`0x458` = 2) while a writer holds its buffer. If the source falls back to the core's own DDS (0, zero amplitude) the transmitter sends an unmodulated
+carrier. The daemon reads the source every 3 s; after 12 s of not-DMA it restarts the stock writer (or the digital program that owns it), at most once in 30 s,
+and logs `!! DAC data source is 0, not the DMA`. The recovery takes about 15 s.
+
 | Item | Behaviour |
 |---|---|
 | Deviation | `kdev` is set by the encoder (`K`); `kdev=` in `/mnt/jffs2/skypluto-lim.conf` (re-read every 10 s) is only the fallback until the first `K`, default 100 (0 dBFS = 75 kHz). Without an active limiter in the bitstream kdev is limited to 100 (75 kHz). The actual peak deviation is kdev × 0.75 kHz × the encoder's composite peak (e.g. kdev 92 and a ceiling of 90 % gives ~62 kHz). |

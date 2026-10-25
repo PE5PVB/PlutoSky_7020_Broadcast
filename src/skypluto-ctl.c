@@ -2949,6 +2949,71 @@ static void dab_start(void){
             dab_tone ? ", test tone" : "");
     fflush(stderr);
 }
+// The DMA path of the AD9361 DAC core: while a writer holds the buffer of cf-ad9361-dds-core-lpc, the data source of the TX channels (register 0x418,
+// 0x458 of the core) is the DMA (2), through which the FPGA exciter's signal reaches the DAC; without an active writer the core falls back to its
+// DDS (0, amplitude zero) and only the unmodulated carrier is sent. The stock writer is a cyclic buffer of zeros.
+static void dab_stop(void);
+static void tx_buffer_restart(void){
+    // in the background: end every writer, wait a second until the device is free, start the stock writer
+    if (system("(pkill -9 -f 'iio_writedev.*cf-ad9361-dds-core-lpc' 2>/dev/null; sleep 1; nohup sh -c \"iio_writedev -c -b 8192 "
+               "'cf-ad9361-dds-core-lpc' voltage0 voltage1 < /dev/zero\" >/tmp/wfm_tx.log 2>&1 &) >/dev/null 2>&1 &") != 0)
+        fprintf(stderr, "   !! the TX buffer could not be restarted\n");
+}
+static int dds_sel_read(void){  // data source of TX channel 0 (2 = DMA), -1 = not readable
+    static int fd = -2;
+    if (fd == -2){
+        fd = -1;
+        for (int n = 0; n < 8 && fd < 0; n++){
+            char path[96], name[64] = { 0 };
+            snprintf(path, sizeof path, "/sys/bus/iio/devices/iio:device%d/name", n);
+            FILE *f = fopen(path, "r");
+            if (!f)
+                continue;
+            if (fgets(name, sizeof name, f) && !strncmp(name, "cf-ad9361-dds-core-lpc", 22)){
+                snprintf(path, sizeof path, "/sys/kernel/debug/iio/iio:device%d/direct_reg_access", n);
+                fd = open(path, O_RDWR);
+            }
+            fclose(f);
+        }
+    }
+    if (fd < 0)
+        return -1;
+    char b[32];
+    if (pwrite(fd, "0x418", 5, 0) != 5)
+        return -1;
+    ssize_t k = pread(fd, b, sizeof b - 1, 0);
+    if (k <= 0)
+        return -1;
+    b[k] = 0;
+    return (int)strtol(b, NULL, 0) & 0xF;
+}
+// every 3 s: if the data source is not the DMA for 12 s in a row while the transmitter is open, the writer is restarted (or the digital program
+// that owns it); at most once in 30 s. A real fault was an unmodulated carrier after a hand-over between two writers.
+static void dds_watch(double now){
+    static double next = 0, bad_since = 0, last_fix = -100;
+    if (now < next)
+        return;
+    next = now + 3.0;
+    const int sel = dds_sel_read();
+    if (sel < 0 || sel == 2){
+        bad_since = 0;
+        return;
+    }
+    if (bad_since == 0)
+        bad_since = now;
+    if (now - bad_since < 12.0 || now - last_fix < 30.0)
+        return;
+    last_fix = now;
+    bad_since = 0;
+    fprintf(stderr, "   !! DAC data source is %d, not the DMA: %s\n", sel,
+            dab_pid > 0 && dab_run_drm ? "restarting the digital program" : "restarting the TX buffer writer");
+    fflush(stderr);
+    if (dab_pid > 0 && dab_run_drm){
+        dab_stop();            // gives the stock writer back; dab_poll starts the program again
+        dab_next = now + 2.0;
+    } else
+        tx_buffer_restart();
+}
 static void dab_stop(void){
     if (dab_pid <= 0)
         return;
@@ -2963,9 +3028,7 @@ static void dab_stop(void){
     dab_pid = -1;
     if (dab_run_drm){  // skypluto-drm gives the DMA its cyclic buffer of zeros back itself; after a kill it is done here
         dab_run_drm = 0;
-        if (system("pkill -f 'iio_writedev.*cf-ad9361-dds-core-lpc' 2>/dev/null; nohup sh -c \"iio_writedev -c -b 8192 "
-                   "'cf-ad9361-dds-core-lpc' voltage0 voltage1 < /dev/zero\" >/tmp/wfm_tx.log 2>&1 &") != 0)
-            fprintf(stderr, "   !! the TX buffer could not be restarted\n");
+        tx_buffer_restart();
     }
     if (dab_mode)
         wr(0x64, 0x3);  // a restart: no output until the program runs again
@@ -6394,6 +6457,7 @@ int main(int argc, char **argv){
             }
         }
         dab_poll(now);
+        dds_watch(now);
         if (has_dab)
             epg_poll(now);
         dab_follow_streams(now);
