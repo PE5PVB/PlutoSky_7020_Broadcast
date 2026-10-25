@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // DRM+ (robustness mode E) transmitter, see drm_e.h. Clause numbers refer to ETSI ES 201 980 V4.3.1.
 #include "drm_e.h"
+#include "drm_code.h"
 #include "drm_tables.h"
 #include <math.h>
 #include <stdio.h>
@@ -35,128 +36,6 @@ void drm_prbs(uint8_t *bits, int n){
         r = ((r << 1) | out) & 0x1FF;
         bits[i] ^= (uint8_t)out;
     }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Multilevel coding (clause 7.3): convolutional mother code of rate 1/6, puncturing, bit interleaver, QAM mapping
-
-typedef struct { int rx, ry, cols; uint8_t pat[6][4]; } rate_t;
-
-// table 27 (only the rates mode E uses)
-static const rate_t RATES[] = {
-    { 1, 6, 1, { {1}, {1}, {1}, {1}, {1}, {1} } },
-    { 1, 4, 1, { {1}, {1}, {1}, {1}, {0}, {0} } },
-    { 1, 3, 1, { {1}, {1}, {1}, {0}, {0}, {0} } },
-    { 2, 5, 2, { {1, 1}, {1, 1}, {1, 0}, {0, 0}, {0, 0}, {0, 0} } },
-    { 1, 2, 1, { {1}, {1}, {0}, {0}, {0}, {0} } },
-    { 4, 7, 4, { {1, 1, 1, 1}, {1, 0, 1, 0}, {0, 1, 0, 0}, {0}, {0}, {0} } },
-    { 2, 3, 2, { {1, 1}, {1, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0} } },
-    { 3, 4, 3, { {1, 1, 1}, {1, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0} } },
-};
-static const rate_t *rate_of(int rx, int ry){
-    for (unsigned i = 0; i < sizeof RATES / sizeof RATES[0]; i++)
-        if (RATES[i].rx == rx && RATES[i].ry == ry) return &RATES[i];
-    return NULL;
-}
-
-// table 28: puncturing of the 36 tail bits (6 steps x 6 outputs) by the index rp; rows B2 and B3 (B0, B1 are always all ones)
-static const uint8_t TAIL_B2[12][6] = {
-    {0,0,0,0,0,0}, {1,0,0,0,0,0}, {1,0,0,1,0,0}, {1,1,0,1,0,0}, {1,1,0,1,1,0}, {1,1,1,1,1,0},
-    {1,1,1,1,1,1}, {1,1,1,1,1,1}, {1,1,1,1,1,1}, {1,1,1,1,1,1}, {1,1,1,1,1,1}, {1,1,1,1,1,1} };
-static const uint8_t TAIL_B3[12][6] = {
-    {0,0,0,0,0,0}, {0,0,0,0,0,0}, {0,0,0,0,0,0}, {0,0,0,0,0,0}, {0,0,0,0,0,0}, {0,0,0,0,0,0},
-    {0,0,0,0,0,0}, {1,0,0,0,0,0}, {1,0,0,1,0,0}, {1,1,0,1,0,0}, {1,1,0,1,0,1}, {1,1,1,1,0,1} };
-
-// generator polynomials 133, 171, 145, 133, 171, 145 (octal); bit d of a mask = the tap at delay d, the octal MSb is delay 0
-static const unsigned GEN[6] = { 0133, 0171, 0145, 0133, 0171, 0145 };
-
-static unsigned par7(unsigned v){ v ^= v >> 4; v ^= v >> 2; v ^= v >> 1; return v & 1u; }
-
-// Encodes the M bits x of one level with the mother code and the puncturing of rate rx/ry. tail28 = 1: the 6 tail steps
-// use table 28 with the index rp (MSC and SDC); 0: they continue the pattern of table 27 (FAC). Returns the number of bits.
-static int code_level(const uint8_t *x, int M, const rate_t *rt, int tail28, int rp, uint8_t *v){
-    unsigned win = 0;                    // bit d = a(i-d)
-    int n = 0;
-    for (int i = 0; i < M + 6; i++){
-        win = ((win << 1) | (i < M ? (x[i] & 1u) : 0u)) & 0x7F;
-        uint8_t b[6];
-        for (int j = 0; j < 6; j++){
-            unsigned m = 0;
-            for (int d = 0; d < 7; d++)
-                if ((GEN[j] >> (6 - d)) & 1u) m |= 1u << d;
-            b[j] = (uint8_t)par7(win & m);
-        }
-        if (i < M || !tail28){
-            const int c = i % rt->rx;
-            for (int j = 0; j < 6; j++)
-                if (rt->pat[j][c]) v[n++] = b[j];
-        } else {
-            const int c = i - M;
-            for (int j = 0; j < 6; j++){
-                int keep = j < 2 ? 1 : j == 2 ? TAIL_B2[rp][c] : j == 3 ? TAIL_B3[rp][c] : 0;
-                if (keep) v[n++] = b[j];
-            }
-        }
-    }
-    return n;
-}
-
-// the permutation of clauses 7.3.3 and 7.6: pi[0..n-1]
-static void make_perm(int *pi, int n, int t){
-    int s = 1;
-    while (s < n) s <<= 1;
-    const int q = s / 4 - 1;
-    pi[0] = 0;
-    for (int i = 1; i < n; i++){
-        int v = (t * pi[i - 1] + q) % s;
-        while (v >= n) v = (t * v + q) % s;
-        pi[i] = v;
-    }
-}
-
-// 4-QAM and 16-QAM (figures 29 and 30)
-static drm_cf map_cell(int pmax, const uint8_t *y0, const uint8_t *y1, int n){
-    drm_cf z;
-    if (pmax == 1){
-        const float a = 0.70710678118654752f;
-        z.re = y0[2 * n] ? -a : a;
-        z.im = y0[2 * n + 1] ? -a : a;
-    } else {
-        const float a = 0.31622776601683794f;
-        const int i0 = y0[2 * n], i1 = y1[2 * n], q0 = y0[2 * n + 1], q1 = y1[2 * n + 1];
-        z.re = a * (i0 ? (i1 ? -3 : 1) : (i1 ? -1 : 3));
-        z.im = a * (q0 ? (q1 ? -3 : 1) : (q1 ? -1 : 3));
-    }
-    return z;
-}
-
-// One channel block: u (the bits after energy dispersal) -> ncells cells. levels: 1 (4-QAM) or 2 (16-QAM) with the code rates
-// rate[p] = {rx, ry}. fac = 1: the FAC (L = nu bits on the single level, no tail table).
-static int encode_block(const uint8_t *u, int nu, int ncells, int levels, const int rate[2][2], int fac, drm_cf *cells){
-    static uint8_t v[2][8 * 8192], y[2][8 * 8192];
-    static int pi[8 * 8192];
-    int off = 0;
-    for (int p = 0; p < levels; p++){
-        const rate_t *rt = rate_of(rate[p][0], rate[p][1]);
-        if (!rt) return -1;
-        int M, rp = 0;
-        if (fac){
-            M = nu;
-        } else {
-            const int avail = 2 * ncells - 12;
-            M = rt->rx * (avail / rt->ry);
-            rp = avail - rt->ry * (avail / rt->ry);
-        }
-        if (off + M > nu) return -2;
-        const int nv = code_level(u + off, M, rt, !fac, rp, v[p]);
-        if (nv != 2 * ncells) return -3;
-        off += M;
-        make_perm(pi, 2 * ncells, levels == 1 ? 21 : (p == 0 ? 13 : 21));
-        for (int i = 0; i < 2 * ncells; i++) y[p][i] = v[p][pi[i]];
-    }
-    if (off != nu) return -4;
-    for (int n = 0; n < ncells; n++) cells[n] = map_cell(levels, y[0], y[1], n);
-    return 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -296,7 +175,7 @@ drm_e *drm_e_open(const drm_e_cfg *cfg){
     e->msc_len = 0;
     for (int p = 0; p < e->levels; p++) e->msc_len += e->rate[p][0] * (avail / e->rate[p][1]);
     e->pbytes = e->msc_len / 8;
-    make_perm(e->perm, DRME_NMUX, 5);
+    drm_make_perm(e->perm, DRME_NMUX, 5);
     return e;
 }
 void drm_e_close(drm_e *e){ free(e); }
@@ -336,7 +215,7 @@ static void fac_cells(const drm_e *e, int f, drm_cf *cells){
     put(&w, crc, 8);
     drm_prbs(bits, 116);
     static const int rate[2][2] = { {1, 4}, {0, 0} };
-    encode_block(bits, 116, DRME_NFAC, 1, rate, 1, cells);
+    drm_encode_block(bits, 116, DRME_NFAC, 1, rate, 1, cells);
 }
 
 // SDC block (clause 6.4): AFS index, data entities, CRC-16, padding; L = 930 (rate 0,5) or 465 (rate 0,25) bits
@@ -393,7 +272,7 @@ static void sdc_cells(const drm_e *e, drm_cf *cells){
     while (w.n < lsdc) bits[w.n++] = 0;
     drm_prbs(bits, lsdc);
     const int rate[2][2] = { { 1, e->cfg.sdc_mode ? 4 : 2 }, {0, 0} };
-    encode_block(bits, lsdc, DRME_NSDC, 1, rate, 0, cells);
+    drm_encode_block(bits, lsdc, DRME_NSDC, 1, rate, 0, cells);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -408,7 +287,7 @@ static void msc_frame(drm_e *e, const uint8_t *logical, drm_cf *out){
     for (int i = 0; i < e->pbytes; i++)
         for (int b = 0; b < 8; b++) bits[8 * i + b] = (logical[i] >> (7 - b)) & 1u;
     drm_prbs(bits, e->msc_len);
-    encode_block(bits, e->msc_len, DRME_NMUX, e->levels, e->rate, 0, z);
+    drm_encode_block(bits, e->msc_len, DRME_NMUX, e->levels, e->rate, 0, z);
     memcpy(e->hist[e->hist_pos], z, sizeof z);
     for (int i = 0; i < DRME_NMUX; i++){
         const int back = i % 6;                            // Gamma(i) = i mod D
