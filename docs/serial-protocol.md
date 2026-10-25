@@ -319,6 +319,23 @@ kbit/s, 16-QAM 99 / 122 / 149 / 186 kbit/s (every step up is less robust); the d
 `?DAB` answers with `m=DRM` and the program's status line (`uf`, `resync`, `lead`,
 `cpu`, `t_aac`/`t_code`/`t_ofdm` in ms per 0.4 s super frame).
 
+**DRM30** (robustness modes A, B, C, D; the narrow DRM modes of ES 201 980, 4,5 to 20 kHz, AAC at 24 kHz): `M DRM30`, same conditions as `M DRM`
+(`F` is the DC reference carrier, 70-6000 MHz; `ERR nobit`, `ERR nodab`, `ERR band`). `?DAB` then answers `m=DRM30`. Its settings are stored in
+`/mnt/jffs2/drm30.conf` and a running program restarts for a change (`OK`, `ERR range` for a combination that does not exist, `ERR nobit`):
+
+| command | meaning |
+|---|---|
+| `D3M A\|B\|C\|D` | robustness mode (A 41,7 Hz carrier spacing, B 46,9, C 68,2, D 107 Hz) |
+| `D3O 0..5` | spectrum occupancy: 4,5 5 9 10 18 20 kHz (modes C and D only 3 and 5) |
+| `D3Q 16\|64` | MSC constellation (16-QAM has protection 0..1, 64-QAM 0..3; a change to 16 lowers protection 2 or 3 to 1) |
+| `D3P 0..3` | MSC protection level (code rates in tables 30 and 32) |
+| `D3S 4\|16` | SDC constellation |
+| `D3L 0\|1` | long time interleaving (2 s, D = 5) instead of short (400 ms) |
+
+`?D3` answers `m=B o=3 q=64 p=2 s=4 l=0`. Audio mono or stereo (`DRA`), language (`DRL`), programme type (`DPT`), label (`DSV`, shortened in a narrow channel
+where the SDC is only 13 to 37 bytes) and the text message (`DLS`) are shared with DRM+. Net audio rates run from about 5 to 150 kbit/s, e.g. mode B 10 kHz with
+64-QAM and protection 2 gives 24,7 kbit/s, mode A 20 kHz with 16-QAM and protection 1 gives 38,2 kbit/s. Equal error protection only.
+
 For console tests the encoder's lines can be muted for ten minutes by creating `/tmp/skypluto.nouart` (otherwise the encoder
 re-sends `E`/`F`/`M` within seconds when its state differs); remove the file to give control back.
 

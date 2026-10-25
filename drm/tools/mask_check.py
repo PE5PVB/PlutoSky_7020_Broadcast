@@ -27,6 +27,21 @@ def limit(off_khz):
     return -65.0
 
 
+# EN 302 245 table 3 (transmitters below 30 MHz, here used as the reference for DRM30 signals): frequency offset as a multiple of the channel
+# width F, level in dB, reference bandwidth 100 Hz; 12 dB per octave outside 0.7 F down to -60 dB
+BREAK3 = [(0.5, 0), (0.7, -35), (1.4, -47), (2.8, -59), (2.952, -60)]
+
+
+def limit3(off_khz, F_khz):
+    a = abs(off_khz) / F_khz
+    if a <= 0.5:
+        return 0.0
+    for (f0, l0), (f1, l1) in zip(BREAK3, BREAK3[1:]):
+        if f0 <= a <= f1:
+            return l0 + (l1 - l0) * ((a - f0) / (f1 - f0) if f0 == 0.5 else np.log2(a / f0) / np.log2(f1 / f0))
+    return -60.0
+
+
 def psd(x, fs, rbw=1000.0):
     n = int(round(fs / rbw))                 # 3072 bins of 1 kHz at 3.072 MS/s
     w = np.hanning(n)
@@ -45,6 +60,8 @@ def main():
     ap.add_argument('--lo-offset', type=float, default=504e3)
     ap.add_argument('--skip', type=float, default=1.0)
     ap.add_argument('--seconds', type=float, default=10.0)
+    ap.add_argument('--drm30', type=float, default=0.0, help='channel width F in kHz: DRM30 signal, table 3 of EN 302 245, 100 Hz')
+    ap.add_argument('--center', type=float, default=0.0, help='with --drm30: centre of the channel in kHz relative to the reference carrier')
     ap.add_argument('--rx-spur', type=float, nargs='*', default=[229e3],
                     help='spurs of the receiver in the capture (Hz in the baseband of the capture); measured with the transmitter off: 229 kHz')
     a = ap.parse_args()
@@ -64,6 +81,26 @@ def main():
     else:
         x = np.fromfile(a.signal, np.complex64)[7680 * 40:]
         spurs = []
+    if a.drm30:
+        # the mask relative to the centre of the channel, 100 Hz bins
+        p, fr = psd(x, fs, 100.0)
+        fr = fr - a.center * 1e3
+        ref = p[np.abs(fr) <= 0.45 * a.drm30 * 1e3].mean()
+        off = fr / 1e3
+        db = 10 * np.log10(p / ref)
+        lim = np.array([limit3(o, a.drm30) for o in off])
+        sel = (np.abs(off) > 0.5 * a.drm30) & (np.abs(off) < 20 * a.drm30)
+        floor = 10 * np.log10(np.median(p[(np.abs(off) > 20 * a.drm30) & (np.abs(off) < 40 * a.drm30)]) / ref)
+        margin = lim - db
+        print('channel %.0f kHz, measurement floor %.1f dB; worst margin %.1f dB at %.2f kHz' % (a.drm30, floor, margin[sel].min(), off[sel][np.argmin(margin[sel])]))
+        for mult in (0.55, 0.6, 0.7, 0.8, 1.0, 1.4, 2.0, 2.8, 3.0):
+            o = mult * a.drm30
+            i1, i2 = np.argmin(np.abs(off - o)), np.argmin(np.abs(off + o))
+            lv = 0.5 * (db[i1] + db[i2])
+            print('%6.2f kHz (%.2f F)  level %7.1f dB   limit %6.1f dB   margin %6.1f dB' % (o, mult, lv, limit3(o, a.drm30), limit3(o, a.drm30) - lv))
+        ok = margin[sel].min() >= 0
+        print('PASS' if ok else 'FAIL')
+        return 0 if ok else 1
     p, fr = psd(x, fs)
     ref = p[np.abs(fr) <= 45e3].mean()
     db = 10 * np.log10(p / ref)

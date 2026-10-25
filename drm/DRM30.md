@@ -32,4 +32,15 @@ with D = 5 for A..D), the audio super frame container.  What differs:
 4. Content: FAC and SDC for A..D (spectrum occupancy, interleaver depth, audio at 24 kHz without SBR).
 5. OFDM at 48 kHz and an interpolator to the 3.072 MS/s of the DMA path, and the check with the independent receiver
    (`tests/check_drm.py` extended to A..D).
-6. Real-time program and daemon (`M DRM30`), measured over the air.
+   **OFDM** (done): `src/drm30_ofdm.[ch]`: mixed radix FFT at 48 kHz, a 16 sample cross-fade between symbols, a 4 x 4 x 4 polyphase interpolator to
+   3.072 MS/s (NEON), conversion to 16-bit I/Q. `tools/drm30_rx.py` receives it (guard timing, carrier offset including the whole carriers, frame and super frame sync,
+   pilot equalisation); all 22 tested signals decode bit-exact, offline and over the air.
+4. **Audio** (done): the AAC encoder has the band tables for 24 kHz (`aac_enc.c`), the audio super frame is the same as in mode E (10 frames, 400 ms,
+   `drm_audio_open_sr`), the text message is the same.
+6. **Real-time program and daemon** (done): `app/skypluto_drm30.c` (decimation 48 -> 24 kHz, rate control, AAC, coding, OFDM, DMA) uses about 50 % of one
+   core in every mode; the daemon has `M DRM30` and `D3M D3O D3Q D3P D3S D3L ?D3` (docs/serial-protocol.md 4c). Received over the air in modes A, B, C, D at 10 and
+   20 kHz: FAC, SDC and every multiplex frame, the audio (a DRM-capable AAC decoder, 0 errors) and the text message.
+
+Spectrum: `tools/mask_check.py --drm30 <F kHz> --center <kHz>` measures against table 3 of EN 302 245 (below 30 MHz, 100 Hz bandwidth), the only mask of that
+standard that scales with the channel width; the mask for 30 to 300 MHz (table 4) is written for the 100 kHz DRM+ channel. Mode B 10 kHz keeps 5,9 dB margin at
+0,7 F, modes A and D at 20 kHz at least 18 dB. Not done: unequal error protection (part A), the SDC label is cut to what fits.
