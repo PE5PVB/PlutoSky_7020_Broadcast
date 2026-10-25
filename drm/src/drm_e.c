@@ -572,4 +572,18 @@ void drm_e_ofdm(const drm_cf *cells, drm_cf *out){
     }
     memcpy(out, tmp + DRME_NU - DRME_NG, DRME_NG * sizeof *out);
     memcpy(out + DRME_NG, tmp, DRME_NU * sizeof *out);
+    // symbol windowing: the first DRME_WIN samples of the guard cross-fade (raised cosine) with the cyclic continuation of the
+    // previous symbol, which steepens the skirts of the spectrum; the useful part (and so every receiver's FFT window) is untouched
+    static drm_cf ext[DRME_WIN];
+    static float ramp[DRME_WIN];
+    static int have;
+    if (!have){
+        for (int i = 0; i < DRME_WIN; i++) ramp[i] = 0.5f * (1.0f - cosf((float)M_PI * (i + 0.5f) / DRME_WIN));
+        have = 1;
+    }
+    for (int i = 0; i < DRME_WIN; i++){
+        out[i].re = ramp[i] * out[i].re + (1.0f - ramp[i]) * ext[i].re;
+        out[i].im = ramp[i] * out[i].im + (1.0f - ramp[i]) * ext[i].im;
+    }
+    memcpy(ext, tmp, sizeof ext);
 }

@@ -23,6 +23,7 @@
 #define DRME_NU     6912         // samples of the useful part of a symbol (2,25 ms)
 #define DRME_NG     768          // samples of the guard interval (0,25 ms)
 #define DRME_NSYM   (DRME_NU + DRME_NG)
+#define DRME_WIN    128          // samples of the raised-cosine cross-fade between two symbols (inside the guard)
 #define DRME_SYMS   (DRME_NFR * DRME_NS) // OFDM symbols per super frame
 
 typedef struct { float re, im; } drm_cf;
