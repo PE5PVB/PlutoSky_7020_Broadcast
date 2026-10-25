@@ -32,3 +32,9 @@ real-time program (`app/skypluto_drm.c`, started by the daemon with `M DRM`) exi
 their CRC and the audio super frames decode without errors in a DRM-capable faad2 (test tool only).
 
 Not yet: a check with a real DRM receiver, the spectrum mask, mono audio, and a menu entry in the encoder.
+
+Spectrum mask: ETSI EN 302 245 V2.2.1 clause 4.2.5.2.2 (table 4, transmitters between 30 and 300 MHz: 0 dBc up to +-50 kHz, -30 dBc at 70, 
+-50 at 100, -60 at 200, -65 at 300 and 500 kHz, in 1 kHz). `tools/mask_check.py` measures a signal against it. The modulator output 
+passes with at least 15.7 dB margin (the tightest point is 70 kHz). Over the air, only the first 62 kHz can be judged: the 8-bit capture 
+has a floor at -42 dBc, and the receiver has its own spur at 229 kHz in the capture (also with the transmitter off). A real test of 
+the mask beyond 70 kHz needs a receiver with more dynamic range.
