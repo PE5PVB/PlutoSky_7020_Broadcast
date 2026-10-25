@@ -6,6 +6,7 @@
 #include "aac_mdct.h"
 #include "dab_spi.h"
 #include "dab_label.h"
+#include "uep_tables.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,7 +55,8 @@ typedef struct {
 
 typedef struct { // one MSC sub-channel
     int bitrate, cu_start, cu_size, prot;
-    prule rules[2]; // puncturing: a run of 128-bit blocks with PI_1, then one with PI_2 (EN 300 401, 11.3.2)
+    int tpl, stl; // EDI: the TPL and STL it was set up from
+    prule rules[4]; // puncturing: runs of 128-bit blocks with PI_1, PI_2 (EEP, 11.3.2), up to PI_4 (UEP, 11.3.1)
     int nrules;
     int in_bits, out_bits; // per logical frame: information bits, coded bits (= cu_size * 64)
     uint8_t *ti[16];       // time interleaver history: the coded bits of the last 16 CIFs
@@ -83,6 +85,11 @@ struct dab_mod {
     int next_cu, change_at, change_flags;
     // FIG 0/10: the time of the next frame and when it was last sent
     long long utc_ms, utc_sent;
+    // EDI input: the sub-channels as the multiplexer describes them (index = sub-channel id), the FIC is taken as it comes
+    int edi;
+    subch esc[DAB_EDI_MAX_SUB];
+    uint8_t last_fic[96];
+    unsigned long edi_bad; // sub-channel descriptions that could not be used (unknown coding, outside the CIF)
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -350,22 +357,41 @@ static void build_fibs(dab_mod *m, uint8_t fib[3][FIB_BYTES]){
     }
 }
 
-static void encode_fic(dab_mod *m, uint8_t *out_bits){
-    uint8_t fib[3][FIB_BYTES], bits[768], coded[4 * (768 + 6)];
-    build_fibs(m, fib);
-    bytes_to_bits(&fib[0][0], 96, bits);
+// the 96 bytes of the 3 FIBs of one CIF -> 2304 coded bits
+static void encode_fic96(const uint8_t *fic, uint8_t *out_bits){
+    uint8_t bits[768], coded[4 * (768 + 6)];
+    bytes_to_bits(fic, 96, bits);
     prbs_xor(bits, 768);
     conv_encode(bits, 768, coded);
     const prule r[2] = { { 21 * 128, PI[16] }, { 3 * 128, PI[15] } };
     puncture(coded, r, 2, out_bits); // 2304 bits
 }
 
+static void encode_fic(dab_mod *m, uint8_t *out_bits){
+    uint8_t fib[3][FIB_BYTES];
+    build_fibs(m, fib);
+    memcpy(m->last_fic, fib, 96);
+    encode_fic96(&fib[0][0], out_bits);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 
+#define MAX_KBPS 1024 // the largest sub-channel the coding buffers take (EDI); the layout file stays within 192
+
+static int subch_buffers(subch *s, int bitrate){
+    s->in_bits = 24 * bitrate;
+    s->out_bits = s->cu_size * 64;
+    for (int i = 0; i < 16; i++){
+        s->ti[i] = calloc((size_t)s->out_bits, 1);
+        if (!s->ti[i]) return -1;
+    }
+    return 0;
+}
+
 // prot 1..4 = EEP-1A..4A (any multiple of 8 kbit/s), 5..8 = EEP-1B..4B (multiples of 32 kbit/s); EN 300 401 tables 7 and 8
-static int setup_subch(subch *s, int bitrate, int prot, int cu_start){
-    // at most 192 kbit/s: the coding buffers in dab_mod_push_cif() are sized for that
-    if (bitrate < 8 || bitrate > 192 || bitrate % 8 || prot < 1 || prot > 8 || (prot > 4 && bitrate % 32)) return -1;
+static int setup_subch(subch *s, int bitrate, int prot, int cu_start, int max_kbps){
+    // the coding buffers in encode_subch() are sized for MAX_KBPS
+    if (bitrate < 8 || bitrate > max_kbps || bitrate % 8 || prot < 1 || prot > 8 || (prot > 4 && bitrate % 32)) return -1;
     const int n = bitrate / 8;
     s->bitrate = bitrate;
     s->prot = prot;
@@ -406,13 +432,64 @@ static int setup_subch(subch *s, int bitrate, int prot, int cu_start){
             break;
         }
     }
-    s->in_bits = 24 * bitrate;
-    s->out_bits = s->cu_size * 64;
-    for (int i = 0; i < 16; i++){
-        s->ti[i] = calloc((size_t)s->out_bits, 1);
-        if (!s->ti[i]) return -1;
+    return subch_buffers(s, bitrate);
+}
+
+// UEP (EN 300 401, 11.3.1): the profile of table 36 for this bit rate and protection level P = 1..5
+static int setup_subch_uep(subch *s, int bitrate, int level, int cu_start, int max_kbps){
+    const uep_row *u = NULL;
+    for (int i = 0; i < UEP_NROWS; i++)
+        if (UEP_ROWS[i].kbps == bitrate && UEP_ROWS[i].p == level) u = &UEP_ROWS[i];
+    if (!u || bitrate > max_kbps) return -1;
+    s->bitrate = bitrate;
+    s->prot = 0;
+    s->cu_start = cu_start;
+    s->nrules = 0;
+    for (int k = 0; k < 4; k++)
+        if (u->L[k]) s->rules[s->nrules++] = (prule){ u->L[k] * 128, PI[u->PI[k]] };
+    s->cu_size = u->cu;
+    return subch_buffers(s, bitrate);
+}
+
+// from the sub-channel description of the ETI (ETS 300 799, 5.4.1): STL in 64-bit words (= kbit/s x 3/8) and TPL
+static int setup_subch_tpl(subch *s, int stl, int tpl, int cu_start){
+    if (stl < 1 || (stl * 8) % 3) return -1;
+    const int kbps = stl * 8 / 3;
+    int r;
+    if (tpl & 0x20){ // equal error protection: option (0 = set A, 1 = set B), protection level 1..4
+        const int opt = (tpl >> 2) & 7, level = (tpl & 3) + 1;
+        if (opt > 1) return -1;
+        r = setup_subch(s, kbps, opt ? 4 + level : level, cu_start, MAX_KBPS);
+    } else { // unequal error protection: table switch must be 0, index = level - 1
+        if (tpl & 0x08 || (tpl & 7) > 4) return -1;
+        r = setup_subch_uep(s, kbps, (tpl & 7) + 1, cu_start, MAX_KBPS);
     }
-    return 0;
+    s->tpl = tpl;
+    s->stl = stl;
+    return r;
+}
+
+static void init_tables(dab_mod *m){
+    // frequency interleaver (EN 300 401, 14.6.1): PI(i) = (13 PI(i-1) + 511) mod 2048, keep 256..1792 except 1024
+    int perm = 0, n = 0;
+    for (int j = 1; j < NFFT && n < K; j++){
+        perm = (13 * perm + 511) & (NFFT - 1);
+        if (perm >= 256 && perm <= 1792 && perm != 1024) m->fidx[n++] = perm > 1024 ? perm - 1025 : perm + 512;
+    }
+    for (int a = 0; a < K; a++){
+        int row = a / 32, k = a % 32, ph = (PRS_H[PRS_IN[row][0]][k] + PRS_IN[row][1]) & 3;
+        static const float re[4] = { 1, 0, -1, 0 }, im[4] = { 0, 1, 0, -1 };
+        m->prs[a].re = re[ph];
+        m->prs[a].im = im[ph];
+        m->prs_ph[a] = (uint8_t)ph;
+    }
+}
+
+static void free_subch(subch *s){
+    for (int k = 0; k < 16; k++){
+        free(s->ti[k]);
+        s->ti[k] = NULL;
+    }
 }
 
 dab_mod *dab_mod_open(const dab_ensemble *ens){
@@ -422,7 +499,7 @@ dab_mod *dab_mod_open(const dab_ensemble *ens){
     m->ens = *ens;
     int cu = 0;
     for (int i = 0; i < ens->nsvc; i++){
-        if (setup_subch(&m->sc[i], ens->svc[i].bitrate, ens->svc[i].prot_level, cu)){
+        if (setup_subch(&m->sc[i], ens->svc[i].bitrate, ens->svc[i].prot_level, cu, 192)){
             dab_mod_close(m);
             return NULL;
         }
@@ -439,19 +516,7 @@ dab_mod *dab_mod_open(const dab_ensemble *ens){
         dab_mod_close(m);
         return NULL;
     }
-    // frequency interleaver (EN 300 401, 14.6.1): PI(i) = (13 PI(i-1) + 511) mod 2048, keep 256..1792 except 1024
-    int perm = 0, n = 0;
-    for (int j = 1; j < NFFT && n < K; j++){
-        perm = (13 * perm + 511) & (NFFT - 1);
-        if (perm >= 256 && perm <= 1792 && perm != 1024) m->fidx[n++] = perm > 1024 ? perm - 1025 : perm + 512;
-    }
-    for (int a = 0; a < K; a++){
-        int row = a / 32, k = a % 32, ph = (PRS_H[PRS_IN[row][0]][k] + PRS_IN[row][1]) & 3;
-        static const float re[4] = { 1, 0, -1, 0 }, im[4] = { 0, 1, 0, -1 };
-        m->prs[a].re = re[ph];
-        m->prs[a].im = im[ph];
-        m->prs_ph[a] = (uint8_t)ph;
-    }
+    init_tables(m);
     m->change_at = -1;
     build_figs(m);
     return m;
@@ -464,6 +529,7 @@ void dab_mod_close(dab_mod *m){
             free(m->sc[i].ti[k]);
             free(m->next_sc[i].ti[k]);
         }
+    for (int i = 0; i < DAB_EDI_MAX_SUB; i++) free_subch(&m->esc[i]);
     free(m->frame_bits);
     free(m->iq);
     fft_free(&m->fft);
@@ -585,7 +651,7 @@ int dab_mod_reconfigure(dab_mod *m, const dab_ensemble *next, int at_cif){
     memset(ns, 0, sizeof ns);
     int cu = 0, flags = next->nsvc != m->ens.nsvc ? 3 : 0; // services added or removed: both organisations change
     for (int i = 0; i < next->nsvc; i++){
-        if (setup_subch(&ns[i], next->svc[i].bitrate, next->svc[i].prot_level, cu)) goto fail;
+        if (setup_subch(&ns[i], next->svc[i].bitrate, next->svc[i].prot_level, cu, 192)) goto fail;
         cu += ns[i].cu_size;
         if (i >= m->ens.nsvc) continue;
         if (ns[i].bitrate != m->sc[i].bitrate || ns[i].prot != m->sc[i].prot || ns[i].cu_start != m->sc[i].cu_start) flags |= 1;
@@ -629,6 +695,30 @@ int dab_mod_set_meta(dab_mod *m, const dab_ensemble *e){
     return 0;
 }
 
+// one sub-channel's logical frame (3 bytes per kbit/s) -> energy dispersal, convolutional code, puncturing, time interleaver ->
+// its capacity units in the CIF
+static void encode_subch(subch *s, const uint8_t *lf, uint8_t *cif){
+    static uint8_t bits[24 * MAX_KBPS + 8], coded[4 * (24 * MAX_KBPS + 6)], punct[864 * 64];
+    bytes_to_bits(lf, s->in_bits / 8, bits);
+    prbs_xor(bits, s->in_bits);
+    conv_encode(bits, s->in_bits, coded);
+    int nb = puncture(coded, s->rules, s->nrules, punct);
+    while (nb < s->out_bits) punct[nb++] = 0;
+    // time interleaving: bit i leaves TI_DELAY[i mod 16] CIFs later
+    s->ti_pos = (s->ti_pos + 15) % 16;
+    memcpy(s->ti[s->ti_pos], punct, (size_t)s->out_bits);
+    uint8_t *dst = cif + s->cu_start * 64;
+    for (int k = 0; k < s->out_bits; k++) dst[k] = s->ti[(s->ti_pos + TI_DELAY[k & 15]) % 16][k];
+}
+
+static int finish_cif(dab_mod *m){
+    m->cif_count = (m->cif_count + 1) % 5000;
+    if (++m->cif_in_frame < 4) return 0;
+    m->cif_in_frame = 0;
+    modulate_frame(m);
+    return 1;
+}
+
 int dab_mod_push_cif(dab_mod *m, const uint8_t *const lf[]){
     if (m->change_at >= 0 && m->cif_count == m->change_at) apply_change(m);
     const int c = m->cif_in_frame;
@@ -636,23 +726,80 @@ int dab_mod_push_cif(dab_mod *m, const uint8_t *const lf[]){
     uint8_t *cif = m->frame_bits + 4 * FIC_BITS + (size_t)c * CIF_BITS;
     memset(cif, 0, CIF_BITS);
     prbs_xor(cif, CIF_BITS); // unused capacity: the dispersal sequence
-    static uint8_t bits[24 * 192 + 8], coded[4 * (24 * 192 + 6)], punct[864 * 64];
-    for (int i = 0; i < m->ens.nsvc; i++){
-        subch *s = &m->sc[i];
-        bytes_to_bits(lf[i], s->in_bits / 8, bits);
-        prbs_xor(bits, s->in_bits);
-        conv_encode(bits, s->in_bits, coded);
-        int nb = puncture(coded, s->rules, s->nrules, punct);
-        while (nb < s->out_bits) punct[nb++] = 0;
-        // time interleaving: bit i leaves TI_DELAY[i mod 16] CIFs later
-        s->ti_pos = (s->ti_pos + 15) % 16;
-        memcpy(s->ti[s->ti_pos], punct, (size_t)s->out_bits);
-        uint8_t *dst = cif + s->cu_start * 64;
-        for (int k = 0; k < s->out_bits; k++) dst[k] = s->ti[(s->ti_pos + TI_DELAY[k & 15]) % 16][k];
-    }
-    m->cif_count = (m->cif_count + 1) % 5000;
-    if (++m->cif_in_frame < 4) return 0;
-    m->cif_in_frame = 0;
-    modulate_frame(m);
-    return 1;
+    for (int i = 0; i < m->ens.nsvc; i++) encode_subch(&m->sc[i], lf[i], cif);
+    return finish_cif(m);
 }
+
+int dab_mod_last_fic(const dab_mod *m, uint8_t out[96]){
+    memcpy(out, m->last_fic, 96);
+    return 0;
+}
+
+// ---- EDI input: the FIC and the sub-channels come from an external multiplexer (ETSI TS 102 693, ETS 300 799) -----------------
+dab_mod *dab_mod_open_edi(void){
+    dab_mod *m = calloc(1, sizeof *m);
+    if (!m) return NULL;
+    m->edi = 1;
+    m->frame_bits = calloc(4 * FIC_BITS + 4 * CIF_BITS, 1);
+    m->iq = calloc(DAB_FRAME_SAMPLES, sizeof(dab_cf));
+    if (!m->frame_bits || !m->iq || fft_init(&m->fft, NFFT)){
+        dab_mod_close(m);
+        return NULL;
+    }
+    init_tables(m);
+    m->change_at = -1;
+    return m;
+}
+
+int dab_mod_push_eti(dab_mod *m, const uint8_t fic[96], int nsub, const dab_edi_sub sub[], const uint8_t *const mst[]){
+    if (!m->edi) return -1;
+    const int c = m->cif_in_frame;
+    encode_fic96(fic, m->frame_bits + c * FIC_BITS);
+    memcpy(m->last_fic, fic, 96);
+    uint8_t *cif = m->frame_bits + 4 * FIC_BITS + (size_t)c * CIF_BITS;
+    memset(cif, 0, CIF_BITS);
+    prbs_xor(cif, CIF_BITS); // unused capacity: the dispersal sequence
+    int bad = 0, cu = 0;
+    for (int i = 0; i < nsub; i++){
+        const int id = sub[i].scid;
+        if (id < 0 || id >= DAB_EDI_MAX_SUB){
+            bad++;
+            continue;
+        }
+        subch *s = &m->esc[id];
+        // a sub-channel that is new or has other parameters starts afresh (empty time interleaver)
+        if (!s->ti[0] || s->tpl != sub[i].tpl || s->stl != sub[i].stl || s->cu_start != sub[i].sad){
+            free_subch(s);
+            memset(s, 0, sizeof *s);
+            if (setup_subch_tpl(s, sub[i].stl, sub[i].tpl, sub[i].sad)){
+                free_subch(s);
+                memset(s, 0, sizeof *s);
+                bad++;
+                continue;
+            }
+        }
+        if (s->cu_start + s->cu_size > 864){
+            bad++;
+            continue;
+        }
+        cu += s->cu_size;
+        encode_subch(s, mst[i], cif);
+    }
+    // sub-channels that are no longer described are forgotten
+    for (int id = 0; id < DAB_EDI_MAX_SUB; id++){
+        if (!m->esc[id].ti[0]) continue;
+        int found = 0;
+        for (int i = 0; i < nsub; i++) found |= sub[i].scid == id;
+        if (!found){
+            free_subch(&m->esc[id]);
+            memset(&m->esc[id], 0, sizeof m->esc[id]);
+        }
+    }
+    m->cu_used = cu;
+    m->edi_bad += (unsigned long)bad;
+    return finish_cif(m);
+}
+
+unsigned long dab_mod_edi_unusable(const dab_mod *m) { return m->edi_bad; }
+int dab_mod_edi_cif_phase(const dab_mod *m) { return m->cif_in_frame; }
+void dab_mod_edi_restart(dab_mod *m) { m->cif_in_frame = 0; }

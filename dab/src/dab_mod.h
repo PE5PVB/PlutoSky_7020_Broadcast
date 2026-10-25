@@ -67,5 +67,26 @@ int      dab_mod_set_meta(dab_mod *m, const dab_ensemble *e);
 void     dab_mod_set_time(dab_mod *m, long long utc_ms);
 // capacity units used by the sub-channels (of 864)
 int      dab_mod_cu_used(const dab_mod *m);
+// the 96 bytes of FIBs (3 FIBs, CRC included) that went into the last CIF pushed (test and EDI conversion)
+int      dab_mod_last_fic(const dab_mod *m, uint8_t out[96]);
+
+// ---- EDI input: an external multiplexer (ETSI TS 102 693 / ETS 300 799) supplies the FIC and the sub-channels ----------------
+#define DAB_EDI_MAX_SUB 64
+typedef struct {
+    int scid;     // sub-channel id 0..63
+    int sad;      // start address in capacity units 0..863
+    int tpl;      // type and protection level (ETS 300 799, 5.4.1.3): 0x20 | option << 2 | level - 1 (EEP), 0x10 | level - 1 (UEP)
+    int stl;      // length of the logical frame in 64-bit words (= kbit/s x 3/8)
+} dab_edi_sub;
+// a modulator without an ensemble of its own
+dab_mod *dab_mod_open_edi(void);
+// One CIF (24 ms) from the multiplexer: fic = the 96 bytes of FIBs, sub[i] described and mst[i] = its logical frame (8 x stl bytes).
+// A sub-channel with a changed description starts with an empty time interleaver; one that is no longer listed is dropped.
+// Returns 1 when a transmission frame (4 CIFs) is complete. The first CIF pushed must be the first of a transmission frame
+// (frame count modulo 4 = 0): dab_mod_edi_cif_phase() tells how many CIFs of the frame under construction there are.
+int      dab_mod_push_eti(dab_mod *m, const uint8_t fic[96], int nsub, const dab_edi_sub sub[], const uint8_t *const mst[]);
+int      dab_mod_edi_cif_phase(const dab_mod *m);
+void     dab_mod_edi_restart(dab_mod *m);   // forget the transmission frame under construction (frames were lost)
+unsigned long dab_mod_edi_unusable(const dab_mod *m); // descriptions that could not be used (unknown protection, no room)
 
 #endif
