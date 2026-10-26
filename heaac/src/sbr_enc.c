@@ -379,6 +379,7 @@ int sbr_enc_frame(sbr_enc *e, const float *in, float *core, uint8_t *out, int *n
     }
     put(&w, 0, 1);                           // bs_data_extra
     if (ch == 1){
+        put(&w, 0, 1);                       // bs_coupling: in the DRM (scalable) syntax a mono element has it too, always 0
         write_frame_info(&w, e->cfg.lo_res);
         put(&w, 0, 1);                       // envelope coded in frequency direction
         put(&w, 0, 1);                       // noise floor in frequency direction

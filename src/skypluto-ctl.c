@@ -3002,6 +3002,10 @@ static void dab_start(void){
                 av[n++] = "-H";
                 av[n++] = (char *)he_path;
             }
+            if (dab_drm == 2 && access("/tmp/skypluto-testaudio.f32", R_OK) == 0){  // diagnostics: a file (float32 stereo 48 kHz) instead of the I2S input
+                av[n++] = "-P";
+                av[n++] = "/tmp/skypluto-testaudio.f32";
+            }
             av[n++] = "-x";  // the text message: the same text as the DAB dynamic label (DLS)
             av[n++] = DAB_DLS;
             if (dab_tone){

@@ -66,6 +66,7 @@ static int g_he = 0, g_fa = 24000, g_sfs = DRMA_FRAMES * DRMA_SAMPLES;
 static volatile sig_atomic_t g_stop = 0;
 static volatile uint32_t *g_reg = NULL;
 static int o_mode = 1, o_occ = 3, o_sdc = 4, o_long = 0, o_verbose = 0, o_gain = 0, o_qam = 16, o_prot = 0, o_bw = 11000, o_dry = 0, o_mono = 0, o_pty = 10, o_lang = 4;
+static const char *o_pfile = NULL;      // -P: test source: raw float32 stereo 48 kHz played in a loop instead of the I2S input
 static const char *o_he = NULL;         // -H: the HE-AAC add-on (skypluto-heaac); without it the built-in AAC-LC encoder is used
 static const char *o_textfile = NULL;   // -x: the text message is read from this file (UTF-8, changes are picked up)
 static double o_tone = 0.0;
@@ -183,8 +184,45 @@ static void *io_thread(void *arg){
     (void)arg;
     double t_prev = 0.0;
     static int lim_run = 0;
+    // test source from a file (-P): paced by the clock, delivered like the FIFO would
+    static float *pbuf = NULL;
+    static long pn = 0, ppos = 0;
+    double p_t0 = 0, p_done = 0;
+    if (o_pfile){
+        FILE *pf = fopen(o_pfile, "rb");
+        if (pf){
+            fseek(pf, 0, SEEK_END);
+            pn = ftell(pf) / (long)(2 * sizeof(float));
+            fseek(pf, 0, SEEK_SET);
+            pbuf = malloc((size_t)pn * 2 * sizeof(float));
+            if (pbuf && fread(pbuf, 2 * sizeof(float), (size_t)pn, pf) != (size_t)pn) pn = 0;
+            fclose(pf);
+        }
+        if (!pbuf || pn < 48000){ fprintf(stderr, "test source %s unusable\n", o_pfile); g_stop = 1; }
+        p_t0 = now_s();
+    }
     while (!g_stop){
         if (o_dry){ usleep(20000); continue; }
+        if (o_pfile){
+            const double due = (now_s() - p_t0) * FS - p_done;
+            unsigned w = atomic_load(&aud_w), room = AUD_RING - RS_TAPS - aud_fill(), kept = 0;
+            for (long i = 0; i < (long)due; i++){
+                float ol, orr;
+                const float xl = pbuf[2 * ppos], xr = pbuf[2 * ppos + 1];
+                if (++ppos >= pn) ppos = 0;
+                if (g_he ? (ol = xl, orr = xr, 1) : dec_push(xl, xr, &ol, &orr)){
+                    if (kept == room) continue;
+                    aud_ring[(w + kept) % AUD_RING][0] = ol;
+                    aud_ring[(w + kept) % AUD_RING][1] = orr;
+                    kept++;
+                }
+            }
+            p_done += (double)(long)due;
+            atomic_store(&aud_w, w + kept);
+            atomic_fetch_add(&g_in_total, (unsigned long long)(long)due);
+            usleep(2000);
+            continue;
+        }
         unsigned n = rd(R_AUDCNT);
         const double t_now = now_s();
         if (n >= 1023 && t_prev > 0){ // the FIFO count of some bitstreams reads 1024 while a pointer wraps: never more than arrived
@@ -567,7 +605,7 @@ static void write_status(void){
 
 int main(int argc, char **argv){
     int c;
-    while ((c = getopt(argc, argv, "M:O:S:T:q:p:d:Ls:i:b:g:t:l:x:H:mNvh")) != -1){
+    while ((c = getopt(argc, argv, "M:O:S:T:q:p:d:Ls:i:b:g:t:l:x:H:P:mNvh")) != -1){
         switch (c){
         case 'M': o_mode = optarg[0] - 'A' + 1; break;
         case 'O': o_occ = atoi(optarg); break;
@@ -586,6 +624,7 @@ int main(int argc, char **argv){
         case 'm': o_mono = 1; break;
         case 'x': o_textfile = optarg; break;
         case 'H': o_he = optarg; break;
+        case 'P': o_pfile = optarg; break;
         case 'N': o_dry = 1; o_tone = o_tone > 0 ? o_tone : 1000.0; break;
         case 'v': o_verbose = 1; break;
         default:

@@ -40,6 +40,11 @@ int main(int argc, char **argv){
         }
         nsf++;
     }
+    {
+        CStreamInfo *si = aacDecoder_GetStreamInfo(d);
+        printf("stream: aot %d ext aot %d, flags 0x%X (SBR present %d), %d Hz, core %d Hz\n", si->aot, si->extAot, si->flags,
+               (si->flags & AC_SBR_PRESENT) != 0, si->sampleRate, si->aacSampleRate);
+    }
     printf("%ld super frames, %ld decode errors\n", nsf, bad);
     return bad != 0;
 }
