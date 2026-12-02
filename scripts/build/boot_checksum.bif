@@ -1,0 +1,8 @@
+// BOOT.bin layout of the SD set: the FSBL checks an MD5 checksum of the bitstream and of U-Boot before it uses them, so a
+// partition that was read wrongly from the SD card is not run. The FSBL itself cannot carry one (bootgen refuses it for Zynq);
+// the BootROM checks its header. Used by make_sdcard.sh.
+img : {
+  [bootloader] fsbl.elf
+  [checksum=md5] system_top.bit
+  [checksum=md5] u-boot.elf
+}

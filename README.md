@@ -323,6 +323,22 @@ A release is **one folder for the SD card** (`sdcard`) and, optionally, a folder
 persistent flash (`/mnt/jffs2`) when it is missing or a different version, so a new release is installed by replacing the files on the SD card — nothing else is needed. The settings
 kept in `/mnt/jffs2` (`skypluto-*.conf`) are not touched.
 
+### Protection against SD-card read errors
+
+Some SD cards return corrupt data on the first reads after a cold power-on. This was seen with the small no-name SD 2.0 cards that come with the boards ("APPSD" 120 MB, "SD02G" 2 GB).
+Without protection the Pluto then hangs at a random point during start-up: silent, in U-Boot, right after `Starting kernel`, or at a `Pluto>` prompt. A short power cycle usually helps.
+The SD set of a release protects itself in three ways:
+
+| Where | What |
+|------|------|
+| `BOOT.bin` | The FSBL checks an MD5 checksum of the FPGA bitstream and of U-Boot before it uses them. A part that was read wrongly is not started; the Pluto then stays silent and needs a power cycle. |
+| `uEnv.txt` (`sdboot`) | U-Boot checks the kernel and the ramdisk (checksum) and reads the device tree twice. On an error it re-initialises the card and loads everything again, up to 5 times. The console shows `Read error, trying again`. |
+| `uEnv.txt` (`bootdelay=-2`) | No countdown: a stray character on the debug console can no longer stop the start at the `Pluto>` prompt. To get the prompt back, set `bootdelay=3` in `uEnv.txt` on the card. |
+
+A **branded SDHC card** (SanDisk, Samsung, Kingston; 4–32 GB, FAT32) avoids the problem altogether.
+
+To check what is really on the card after writing it on the Pluto, read it back without the cache: run `echo 3 > /proc/sys/vm/drop_caches` before `md5sum`. On a PC, eject the card and insert it again first.
+
 ### 0. Check the BOOT switch (once)
 
 The board has a two-position **`BOOT`** DIP switch (next to the `RST` button, between the `USB2.0` and `DEBUG` ports) that selects where it boots from. It is sampled at
@@ -482,6 +498,19 @@ python3 scripts/build/make_ramdisk.py $DK/firmware/output/uramdisk.image.gz  <th
 
 The result is the `uramdisk.image.gz` of the release: the devkit's root file system plus `/usr/share/skypluto` and an `S98autostart` that installs it at boot. Together with your own
 `BOOT.bin`, `uImage`, `devicetree.dtb` and `uEnv.txt` it is the SD card of [Installing a release](#installing-a-release).
+
+### 7. The complete SD-card set in one step
+
+```bash
+bash scripts/build/make_sdcard.sh          # DK = devkit checkout, OUT = target folder (default out/release/sdcard)
+```
+
+This does steps 5 and 6 and adds the [protection against SD-card read errors](#protection-against-sd-card-read-errors):
+
+- It rebuilds `BOOT.bin` from the devkit's own FSBL, bitstream and U-Boot, with an MD5 checksum on the bitstream and on U-Boot (`scripts/build/boot_checksum.bif`).
+  First it packs the same ingredients without checksums and stops unless that gives exactly the devkit's `BOOT.bin`.
+- It writes `uEnv.txt` with `bootdelay=-2` and the checking, retrying `sdboot` (`scripts/build/patch_uenv.py`).
+- It writes `MD5SUMS.txt`.
 
 ---
 
