@@ -325,17 +325,20 @@ kept in `/mnt/jffs2` (`skypluto-*.conf`) are not touched.
 
 ### Protection against SD-card read errors
 
-Some SD cards return corrupt data on the first reads after a cold power-on. This was seen with the small no-name SD 2.0 cards that come with the boards ("APPSD" 120 MB, "SD02G" 2 GB).
+On the PlutoSky 7020 the SD bus is marginal at the 50 MHz high-speed clock that U-Boot and Linux use by default, worst on a cold board. Transfers slip: bytes are skipped
+and `0xff` follows. This was seen with the cards that come with the boards ("APPSD" 120 MB, "SD02G" 2 GB). At 25 MHz the same cards read clean.
 Without protection the Pluto then hangs at a random point during start-up: silent, in U-Boot, right after `Starting kernel`, or at a `Pluto>` prompt. A short power cycle usually helps.
-The SD set of a release protects itself in three ways:
+The SD set of a release protects itself in these ways:
 
 | Where | What |
 |------|------|
+| `uEnv.txt` (`sdslow`) | U-Boot runs the SD bus at 25 MHz instead of 50 MHz high speed. Loading takes about a second longer. |
+| `devicetree.dtb` | Linux also limits the SD controller to 25 MHz (`max-frequency`), for installs and updates that write to the card. |
 | `BOOT.bin` | The FSBL checks an MD5 checksum of the FPGA bitstream and of U-Boot before it uses them. A part that was read wrongly is not started; the Pluto then stays silent and needs a power cycle. |
 | `uEnv.txt` (`sdboot`) | U-Boot checks the kernel and the ramdisk (checksum) and reads the device tree twice. On an error it re-initialises the card and loads everything again, up to 5 times. The console shows `Read error, trying again`. |
 | `uEnv.txt` (`bootdelay=-2`) | No countdown: a stray character on the debug console can no longer stop the start at the `Pluto>` prompt. To get the prompt back, set `bootdelay=3` in `uEnv.txt` on the card. |
 
-A **branded SDHC card** (SanDisk, Samsung, Kingston; 4–32 GB, FAT32) avoids the problem altogether.
+A branded SDHC card (SanDisk, Samsung, Kingston; 4–32 GB, FAT32) is still a good idea, but the 25 MHz limit is what fixed the boards tested here.
 
 To check what is really on the card after writing it on the Pluto, read it back without the cache: run `echo 3 > /proc/sys/vm/drop_caches` before `md5sum`. On a PC, eject the card and insert it again first.
 
@@ -509,7 +512,8 @@ This does steps 5 and 6 and adds the [protection against SD-card read errors](#p
 
 - It rebuilds `BOOT.bin` from the devkit's own FSBL, bitstream and U-Boot, with an MD5 checksum on the bitstream and on U-Boot (`scripts/build/boot_checksum.bif`).
   First it packs the same ingredients without checksums and stops unless that gives exactly the devkit's `BOOT.bin`.
-- It writes `uEnv.txt` with `bootdelay=-2` and the checking, retrying `sdboot` (`scripts/build/patch_uenv.py`).
+- It writes `uEnv.txt` with `bootdelay=-2`, the SD bus at 25 MHz and the checking, retrying `sdboot` (`scripts/build/patch_uenv.py`).
+- It limits the SD controller in `devicetree.dtb` to 25 MHz (`scripts/build/patch_dtb.py`).
 - It writes `MD5SUMS.txt`.
 
 ---

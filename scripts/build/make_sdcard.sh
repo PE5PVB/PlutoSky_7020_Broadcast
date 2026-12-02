@@ -5,9 +5,11 @@
 #                      from, U-Boot) with an MD5 checksum on the bitstream and on U-Boot (boot_checksum.bif); before that the
 #                      same ingredients are packed without checksums and must give exactly the devkit's BOOT.bin, so the
 #                      release cannot pick up a different bitstream or U-Boot by accident
-#   uEnv.txt           bootdelay=-2 and an sdboot that verifies what it loaded and retries (patch_uenv.py)
+#   uEnv.txt           bootdelay=-2, the SD bus at 25 MHz instead of 50 MHz high speed, and an sdboot that verifies what it
+#                      loaded and retries (patch_uenv.py)
+#   devicetree.dtb     the devkit's, with the SD controller limited to 25 MHz for Linux too (patch_dtb.py)
 #   uramdisk.image.gz  the devkit ramdisk with the control software of this repository (build_daemon.sh + make_ramdisk.py)
-#   uImage, devicetree.dtb  as built by the devkit
+#   uImage             as built by the devkit
 #   MD5SUMS.txt
 #
 #   DK    the fishball7020-fpga-devkit checkout (default: ~/fishball7020-fpga-devkit)
@@ -62,7 +64,8 @@ for f in autorun.sh skypluto-supervise.sh skypluto-wfm.sh skypluto-cmd.sh; do tr
 mkdir -p "$OUT"
 rm -f "$OUT/BOOT.bin" "$OUT/uImage" "$OUT/devicetree.dtb" "$OUT/uEnv.txt" "$OUT/uramdisk.image.gz" "$OUT/MD5SUMS.txt"
 cp "$WORK/BOOT.bin" "$OUT/BOOT.bin"
-cp "$DKOUT/uImage" "$DKOUT/devicetree.dtb" "$OUT/"
+cp "$DKOUT/uImage" "$OUT/"
+python3 "$HERE/scripts/build/patch_dtb.py" "$FW/src/linux/scripts/dtc/dtc" "$DKOUT/devicetree.dtb" "$OUT/devicetree.dtb"
 python3 "$HERE/scripts/build/patch_uenv.py" "$DKOUT/uEnv.txt" "$OUT/uEnv.txt"
 python3 "$HERE/scripts/build/make_ramdisk.py" "$DKOUT/uramdisk.image.gz" "$WORK/ctl" "$OUT/uramdisk.image.gz"
 (cd "$OUT" && md5sum BOOT.bin uImage devicetree.dtb uEnv.txt uramdisk.image.gz > MD5SUMS.txt && cat MD5SUMS.txt)
