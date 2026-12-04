@@ -59,7 +59,9 @@ static int g_he = 0, g_fa = 24000, g_sfs = DRMA_FRAMES * DRMA_SAMPLES;
 #define RS_PH       256
 #define RC_KP       (0.5 * 24000.0 / g_fa)           // ppm per sample of latency error
 #define RC_KI       (2.0e-4 * 24000.0 / g_fa)        // ppm per sample per super frame (1200 ms)
-#define RC_MAX      50000.0                          // ppm: the I2S clock of the Pico has been 1 ppm.. 2.5 % off
+#define RC_MAX      2000.0                           // ppm: the Pico's I2S clock is +977 ppm (48.047 kHz)
+#define RC_TRIM     0.002                            // ppm per sample of slow latency error (the trim after the start, ~40 s time constant)
+#define RC_TRIM_MAX 30.0                             // ppm: the trim never moves the rate more than this
 #define OUT_RMS     0.08                             // rms of the output signal (full scale 1.0), like the DAB signal
 #define CELLQ       3                                // coded super frames waiting for the modulator
 
@@ -264,7 +266,7 @@ static drm_audio *g_au;
 static int g_pb, g_symaud;               // bytes of a logical frame; audio samples (24 kHz) per OFDM symbol
 static drm_cf (*g_cells[CELLQ])[DRM30_MAXCAR];
 static atomic_uint cq_w, cq_r;
-static double g_lat_target = 0.0, g_integ = 0.0, g_seed_ppm = 0.0;
+static double g_lat_target = 0.0, g_integ = 0.0, g_seed_ppm = 0.0, g_eavg = 0.0;
 static int g_primed = 0, g_seeded = 0, g_steady = 0, g_retarget = 0;
 static double g_seed_t0 = 0.0;
 static unsigned long long g_seed_in0 = 0;
@@ -433,10 +435,16 @@ static void *enc_thread(void *arg){
                 }
             }
             const double e = L - g_lat_target;
-            g_integ += e;
-            g_ppm_now = RC_KP * e + RC_KI * g_integ;
-            if (g_ppm_now > RC_MAX){ g_ppm_now = RC_MAX; g_integ -= e; }
-            if (g_ppm_now < -RC_MAX){ g_ppm_now = -RC_MAX; g_integ -= e; }
+            // The latency has a sawtooth of one super frame (1.2 s) in it: a proportional or fast integral term moved the rate with
+            // every block and warbled the audio. So the rate is the clock offset measured at the start (constant) plus a slow trim
+            // on a long average of the error.
+            g_eavg += (e - g_eavg) / 40.0;
+            double trim = RC_TRIM * g_eavg;
+            if (trim > RC_TRIM_MAX) trim = RC_TRIM_MAX;
+            if (trim < -RC_TRIM_MAX) trim = -RC_TRIM_MAX;
+            g_ppm_now = g_seed_ppm + trim;
+            if (g_ppm_now > RC_MAX) g_ppm_now = RC_MAX;
+            if (g_ppm_now < -RC_MAX) g_ppm_now = -RC_MAX;
             atomic_store(&g_ppm_x10, (int)(g_ppm_now * 10));
         }
     }

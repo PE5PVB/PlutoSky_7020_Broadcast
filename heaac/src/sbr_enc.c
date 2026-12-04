@@ -8,6 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+// the SBR envelopes are analysed on the input delayed by HF_DELAY samples: the AAC core reaches the decoder
+// about 95 ms (4560 samples) after the SBR data of the same frame, so without it the HF leads the LF (a burst
+// came out 105 ms early in the HF); with it LF and HF burst onsets agree within a block
+#define HF_DELAY 4560
 #define NB       64   // QMF bands
 #define PROTO    640  // prototype length
 #define SLOTS    30   // QMF slots per frame (1920 / 64)
@@ -28,6 +32,7 @@ struct sbr_enc {
     float dec_h[DEC_TAPS], dec_x[2][DEC_TAPS];
     int dec_phase;
     int gain_steps;
+    float *dly;   // HF analysis: delayed input, HF_DELAY frames x channels
 };
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -207,6 +212,7 @@ sbr_enc *sbr_enc_open(const sbr_cfg *cfg){
         return NULL;
     init_trig();
     sbr_enc *e = calloc(1, sizeof *e);
+    e->dly = calloc((size_t)HF_DELAY * 2, sizeof(float));
     if (!e) return NULL;
     e->cfg = *cfg;
     make_tables(e);
@@ -239,7 +245,7 @@ sbr_enc *sbr_enc_open(const sbr_cfg *cfg){
     return e;
 }
 
-void sbr_enc_close(sbr_enc *e) { free(e); }
+void sbr_enc_close(sbr_enc *e) { free(e->dly); free(e); }
 int  sbr_enc_k0(const sbr_enc *e) { return e->k0; }
 int  sbr_enc_crossover_hz(const sbr_enc *e) { return e->k0 * 375; }
 void sbr_enc_set_gain_steps(sbr_enc *e, int steps) { e->gain_steps = steps; }
@@ -360,8 +366,16 @@ int sbr_enc_frame(sbr_enc *e, const float *in, float *core, uint8_t *out, int *n
     // envelope and noise floor values
     static float pw[2][SLOTS][NB];
     chan_data cd[2];
+    // the analysis input: this frame delayed by HF_DELAY samples (see HF_DELAY)
+    static float *allbuf = NULL;
+    if (!allbuf) allbuf = malloc(sizeof(float) * (HF_DELAY + SBR_CORE_SAMPLES * 2) * 2);
+    const int nseg = SBR_CORE_SAMPLES * 2 * ch;
+    memcpy(allbuf, e->dly, sizeof(float) * HF_DELAY * ch);
+    memcpy(allbuf + HF_DELAY * ch, in, sizeof(float) * nseg);
+    const float *seg = allbuf;
+    memcpy(e->dly, allbuf + nseg, sizeof(float) * HF_DELAY * ch);
     for (int c = 0; c < ch; c++){
-        analyse(e, c, in + c, ch, pw[c]);
+        analyse(e, c, seg + c, ch, pw[c]);
         channel_values(e, pw[c], &cd[c]);
     }
     // the bit stream after the CRC byte: header flag, header, data

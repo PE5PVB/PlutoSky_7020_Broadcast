@@ -31,6 +31,11 @@ int main(int argc, char **argv){
             // a decaying burst every 0.25 s (short blocks)
             const int ph = n % 12000;
             if (!getenv("NOBURST") && ph < 600) v += 0.5 * exp(-ph / 150.0) * sin(2 * M_PI * 5200.0 * t);
+            if (getenv("NOISE")){ // loud broadband noise: the worst case for a tight bit budget
+                static unsigned long long x = 88172645463325252ull;
+                x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+                v += atof(getenv("NOISE")) * ((double)(x >> 11) / 9007199254740992.0 - 0.5);
+            }
             in[n * ch + c] = (float)v;
         }
     int errs = 0, total_bytes = 0, nout = 0;
