@@ -1,4 +1,4 @@
-# PlutoSky 7020 Broadcast v1.02 — serial control protocol
+# PlutoSky 7020 Broadcast v1.10 — serial control protocol
 
 Control and telemetry link between the **PicoAudio encoder** (master) and the
 **PlutoSky 7020 Broadcast exciter** (slave, "the Pluto"), alongside the I2S composite link.
@@ -27,7 +27,7 @@ does hear its own bytes (echo) and must discard them.
 ### Boot status (Pluto → encoder, unsolicited)
 
 During start-up the Pluto sends lines `#B <pct 0-100> <text ≤24 characters>` for the status bar of the encoder's splash screen: `#B 10 Linux gestart` ('Linux started'),
-`#B 30 Radio-chip klaar` ('radio chip ready'), `#B 45 Zender dicht` ('transmitter closed') (from `autorun.sh`), then from the daemon `#B 55 Besturing v1.02` ('control, version 1.02'), `#B 60 Wacht op tune` ('waiting for tune') and `#B 100 Gereed v1.02` ('ready, version 1.02'). The text of the 55 and 100 lines therefore carries the software version, so that the encoder's splash screen shows it without any extra query; `?V` (`ver=`) gives it at any time.
+`#B 30 Radio-chip klaar` ('radio chip ready'), `#B 45 Zender dicht` ('transmitter closed') (from `autorun.sh`), then from the daemon `#B 55 Besturing v1.10` ('control, version 1.10'), `#B 60 Wacht op tune` ('waiting for tune') and `#B 100 Gereed v1.10` ('ready, version 1.10'). The text of the 55 and 100 lines therefore carries the software version, so that the encoder's splash screen shows it without any extra query; `?V` (`ver=`) gives it at any time.
 The daemon repeats the last line every second until it itself receives a byte from the encoder (the encoder is master; the line is half-duplex, so the Pluto falls silent
 as soon as the encoder speaks) and it first listens for 0.4 s before sending the first line. The encoder stays silent during the boot phase until `#B 100` (or 45 s after its own start) and
 then begins the normal sync. Lines starting with `#` do not count as "link is up". Before Linux is running (~15–20 s after power-on) the line is silent.
@@ -132,7 +132,7 @@ off. The **control** itself (see §5) is accurate in relative terms.
 | `?MG` | `mg=3.0 hw=1 lim=1234 q=0 qmax=8 db=3.0 ov=0 miss=0` — mask control: the margin (`0.0` = off), `hw=1` when the bitstream has it, blocks of 0.33 ms limited since the last clear, the last and the largest gain step (0.375 dB each) and that largest reduction in dB, blocks the FPGA could not evaluate in time (`ov`) and blocks without a result at the limiter (`miss`; both take the safe step −11.6 dB and should stay 0) |
 | `?TM` | `tm=1792862400 set=1 lto=120` — the Pluto's clock (UTC seconds), `set=1` once it has been set by `TM` (before that it starts at 1970), and the local time offset in the DAB layout (minutes) |
 | `?NL` | `NULL ok dci=60 dcq=-41 qg=-421 qs=-97 iq=ok before=-57.3 after=-71.2 imgb=-49.5 image=-77.5 floor=-80.0 curv=1.01,1.05 curvi=1.04,1.06 gain=44 x=100 lo=new auto=1 rx=2` — the last nulling: DC result, gain/skew in register units (2^-18), `iq=ok/fit/na`, `lo=kept` when the new DC would have left the LO line more than 1 dB worse than it was (the old DC stays; the leak wanders by a few DC units), `snr=` the carrier S/N from the residual FM of the silent carrier (0.25 s after the nulling: 75 kHz reference, 50 µs de-emphasis, 30 Hz–15 kHz, rms unweighted; TX and RX synthesizer noise together), `nfm=` that residual FM in Hz rms, `snrf=` the S/N the measurement floor alone would give (a `snr` within ~1.5 dB of it is the limit of the coupler path, typically ~95 dB), LO line and image before/after and the measurement floor in dBc, the fit curvatures (≈ 1 = the model fits), RX gain, the offset used (kHz); then `NULLAUTO` and `NULLRX`. `nl=idle` / `nl=run` / `NULL err=<reason>` otherwise. |
-| `?V` | `magic=57464D32 fw=PlutoSky_7020_Broadcast-1.02 proto=2 ver=1.02 bit=B1D0001D` — identification: `ver=` is the software version of the release (show this one), `bit=` the build id of the FPGA bitstream (`-` if the bitstream has no diagnostics) |
+| `?V` | `magic=57464D32 fw=PlutoSky_7020_Broadcast-1.10 proto=2 ver=1.10 bit=B1D00027` — identification: `ver=` is the software version of the release (show this one), `bit=` the build id of the FPGA bitstream (`-` if the bitstream has no diagnostics) |
 | `?C` | `cal=auto` |
 | `?M` | `m=+7.3 w=+5.8 sh=-48.7 fl=-71.7 dev=72 n=1180 age=0 tw=0 c=1 seq=5231 ams=180 hit=-1 under=0.0 wf=+132` — mask monitor (see §4a) |
 | `?L` | `l=<57 characters> q=<n>` — spectrum of the **latest** measurement (~250 ms); `q` = sequence number (equal to the previous reply = repeat), `l=na` without a measurement |
@@ -400,7 +400,7 @@ so this is a relative control, not an absolute dBm measurement.
 ## 6. Example session
 
 ```
-Encoder → ?V             Pluto → magic=57464D32 fw=PlutoSky_7020_Broadcast-1.02 proto=2
+Encoder → ?V             Pluto → magic=57464D32 fw=PlutoSky_7020_Broadcast-1.10 proto=2
 Encoder → F 108000000    Pluto → OK
 Encoder → P -15.00       Pluto → OK
 Encoder → E 1            Pluto → OK

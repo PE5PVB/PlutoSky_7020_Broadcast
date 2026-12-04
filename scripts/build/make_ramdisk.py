@@ -5,14 +5,17 @@
 
 The ramdisk is a u-boot legacy image around a gzip-compressed 'newc' cpio archive. This tool appends
   /usr/share/skypluto/{FILES, VERSION, skypluto-ctl, skypluto-mask, autorun.sh, skypluto-*.sh}
+  /usr/share/skypluto/{skypluto-dab, skypluto-drm, skypluto-drm30, skypluto-heaac}  (when they are in the folder)
 and a replacement /etc/init.d/S98autostart (the kernel's initramfs unpacker lets a later entry replace an earlier one).
 At every boot the new S98autostart compares VERSION with /mnt/jffs2/skypluto.version and, when they differ, copies the bundled files into the
 persistent flash (/mnt/jffs2) before it runs /mnt/jffs2/autorun.sh as before. Copying the SD-card files is then the complete installation, and the
-settings kept in /mnt/jffs2 (skypluto-*.conf) are left alone.
+settings kept in /mnt/jffs2 (skypluto-*.conf) are left alone. The DAB/DRM programs (PROGS) are not copied into the flash (the 896 kB
+partition cannot hold them next to the old ones during an update): the daemon runs them from /usr/share/skypluto, in RAM.
 """
 import gzip, hashlib, os, struct, sys, time, zlib
 
 FILES = ["skypluto-ctl", "skypluto-mask", "autorun.sh", "skypluto-supervise.sh", "skypluto-wfm.sh", "skypluto-cmd.sh"]
+PROGS = ["skypluto-dab", "skypluto-drm", "skypluto-drm30", "skypluto-heaac"]   # bundled when present, run from the ramdisk
 def _product():
     """PlutoSky_7020_Broadcast-<SW_VERSION of the daemon source>, so the ramdisk label cannot disagree with ?V"""
     try:
@@ -20,7 +23,7 @@ def _product():
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src", "skypluto-ctl.c"), encoding="utf-8", errors="replace").read()
         return "PlutoSky_7020_Broadcast-" + re.search(r'#define\s+SW_VERSION\s+"([^"]+)"', src).group(1)
     except Exception:
-        return "PlutoSky_7020_Broadcast-1.02"
+        return "PlutoSky_7020_Broadcast-1.10"
 
 
 PRODUCT = _product()
@@ -181,7 +184,8 @@ def main():
         if f.endswith(".sh"):
             b = b.replace(b"\r\n", b"\n")                           # the scripts run on BusyBox: Unix line endings only
         files[f] = b
-    digest = hashlib.md5(b"".join(files[f] for f in FILES)).hexdigest()[:12]
+    progs = {f: open(os.path.join(folder, f), "rb").read() for f in PROGS if os.path.isfile(os.path.join(folder, f))}
+    digest = hashlib.md5(b"".join(files[f] for f in FILES) + b"".join(progs[f] for f in sorted(progs))).hexdigest()[:12]
     version = ("%s %s\n" % (PRODUCT, digest)).encode()
 
     add = []
@@ -192,6 +196,8 @@ def main():
         add.append(entry("usr/share/skypluto", 0o040755, nlink=2))
     for f in FILES:
         add.append(entry("usr/share/skypluto/" + f, 0o100755, files[f]))
+    for f in sorted(progs):
+        add.append(entry("usr/share/skypluto/" + f, 0o100755, progs[f]))
     add.append(entry("usr/share/skypluto/FILES", 0o100644, ("\n".join(FILES) + "\n").encode()))
     add.append(entry("usr/share/skypluto/VERSION", 0o100644, version))
     add.append(entry("etc/init.d/S98autostart", 0o100755, S98))     # replaces the original of the same name
@@ -199,7 +205,7 @@ def main():
     raw += b"\0" * ((512 - len(raw) % 512) % 512)
     out = gzip.compress(raw, 9, mtime=0)
     write_uimage(dst, meta, out)
-    print("written %s: %d entries (%d added), %d bytes, version '%s'" % (dst, len(ents) + len(add), len(add), os.path.getsize(dst), version.decode().strip()))
+    print("written %s: %d entries (%d added), %d bytes, version '%s', programs in RAM: %s" % (dst, len(ents) + len(add), len(add), os.path.getsize(dst), version.decode().strip(), " ".join(sorted(progs)) or "none"))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,8 @@
 #   uEnv.txt           bootdelay=-2, the SD bus at 25 MHz instead of 50 MHz high speed, and an sdboot that verifies what it
 #                      loaded and retries (patch_uenv.py)
 #   devicetree.dtb     the devkit's, with the SD controller limited to 25 MHz for Linux too (patch_dtb.py)
-#   uramdisk.image.gz  the devkit ramdisk with the control software of this repository (build_daemon.sh + make_ramdisk.py)
+#   uramdisk.image.gz  the devkit ramdisk with the control software of this repository (build_daemon.sh + make_ramdisk.py) and
+#                      the DAB/DRM programs (dab/, drm/, heaac/ tools/build_arm.sh), which run from the ramdisk
 #   uImage             as built by the devkit
 #   MD5SUMS.txt
 #   qspi/              boot.img + skypluto.itb + MD5SUMS: written into the QSPI flash by the ramdisk at an SD boot, so the
@@ -64,6 +65,9 @@ EOF
 OUT_BUILD="$WORK/build"; mkdir -p "$OUT_BUILD" "$WORK/ctl"
 DK="$DK" OUT="$OUT_BUILD" bash "$HERE/scripts/build/build_daemon.sh" | tail -2
 cp "$OUT_BUILD/skypluto-ctl" "$OUT_BUILD/skypluto-mask" "$WORK/ctl/"
+for m in dab drm heaac; do DK="$DK" bash "$HERE/$m/tools/build_arm.sh" > /dev/null; done
+cp "$HERE/dab/build-arm/skypluto-dab" "$HERE/drm/build-arm/skypluto-drm" "$HERE/drm/build-arm/skypluto-drm30" "$HERE/heaac/build-arm/skypluto-heaac" "$WORK/ctl/"
+(cd "$WORK/ctl" && md5sum skypluto-dab skypluto-drm skypluto-drm30 skypluto-heaac)
 for f in autorun.sh skypluto-supervise.sh skypluto-wfm.sh skypluto-cmd.sh; do tr -d '\r' < "$HERE/scripts/$f" > "$WORK/ctl/$f"; chmod 755 "$WORK/ctl/$f"; done
 
 # 3. the set

@@ -60,7 +60,7 @@
 // Register map and fixed settings
 // =============================================================================
 #define SELF       "/mnt/jffs2/skypluto-ctl"
-#define SW_VERSION "1.02"  // software version of this release (also in ?V, the SD-card image and the README)
+#define SW_VERSION "1.10"  // software version of this release (also in ?V, the SD-card image and the README)
 #define TCP_PORT   5555    // TCP console (localhost)
 
 // ---- physical addresses -------------------------------------------------------
@@ -2386,8 +2386,15 @@ static void set_level(double dbm){
 // over ZeroMQ. The web interface edits the whole layout; the encoder's commands (DBR, DSV, DSI) change the service encoded
 // here, DEN the ensemble label. The running program re-reads the file: labels at once, everything else through an announced
 // multiplex reconfiguration.
-#define DAB_BIN    "/mnt/jffs2/skypluto-dab"
-#define DAB_MUX    "/mnt/jffs2/dab-mux.conf"
+// The DAB/DRM programs come with the release in the ramdisk (/usr/share/skypluto, in RAM, always the version of the release;
+// too large to install next to the daemon in the 896 kB flash partition) and run from there; a copy in /mnt/jffs2 is the
+// fallback for a ramdisk without them.
+#define PROG_RAM   "/usr/share/skypluto/"
+static const char *prog_path(const char *ram, const char *jffs2){
+    return access(ram, X_OK) == 0 ? ram : jffs2;
+}
+#define DAB_BIN    prog_path(PROG_RAM "skypluto-dab", "/mnt/jffs2/skypluto-dab")
+#define DAB_MUX   "/mnt/jffs2/dab-mux.conf"
 #define DAB_EXT    "/mnt/jffs2/dab-ext.conf"  // older form of one outside service: taken into the layout once, then renamed
 #define DAB_DLS    "/tmp/dab_dls.txt"
 #define DAB_SLS    "/mnt/jffs2/sls"  // the slideshow of the service encoded here
@@ -2397,10 +2404,10 @@ static void set_level(double dbm){
 // dab_tone: test tone in Hz for the service encoded here (0 = its own source)
 static int has_dab = 0, dab_restarts = 0, dab_tone = 0;
 // DRM+ (bitstream B1D00027 and later): the same program slot runs skypluto-drm instead of skypluto-dab (dab_drm), 70..6000 MHz
-#define DRM_BIN    "/mnt/jffs2/skypluto-drm"
+#define DRM_BIN    prog_path(PROG_RAM "skypluto-drm", "/mnt/jffs2/skypluto-drm")
 static int has_drm = 0, dab_drm = 0, dab_run_drm = 0;   // dab_drm: 0 = DAB, 1 = DRM+, 2 = DRM30 (the program slot runs the other program)
 // DRM30 (robustness modes A..D): its own program and settings (mode, spectrum occupancy, MSC constellation 16|64, protection, SDC 4|16, long interleaving)
-#define DRM30_BIN  "/mnt/jffs2/skypluto-drm30"
+#define DRM30_BIN  prog_path(PROG_RAM "skypluto-drm30", "/mnt/jffs2/skypluto-drm30")
 #define DRM30_CONF "/mnt/jffs2/drm30.conf"
 static int d3_mode = 1, d3_occ = 3, d3_q = 64, d3_p = 2, d3_s = 4, d3_l = 0;   // mode 0..3 = A..D
 // does the combination exist: A and B have all six occupancies, C and D only 3 (10 kHz) and 5 (20 kHz); 16-QAM has two protection levels, 64-QAM four
@@ -2488,9 +2495,11 @@ static int dab_edi_valid(const char *a){
             return 0;
     return 1;
 }
-// HE-AAC add-on for DRM30 (skypluto-heaac, a separate program: AAC + SBR instead of the built-in AAC-LC). Looked for in /mnt/jffs2, then on the
-// SD card (FAT partition, copied to RAM); D3H 0 switches it off. Without it, or when it fails, the built-in encoder is used.
+// HE-AAC add-on for DRM30 (skypluto-heaac, a separate program: AAC + SBR instead of the built-in AAC-LC). Looked for in the ramdisk (comes
+// with the release), in /mnt/jffs2, then on the SD card (FAT partition, copied to RAM); D3H 0 switches it off. Without it, or when it fails,
+// the built-in encoder is used.
 #define D3H_CONF   "/mnt/jffs2/drm30-he.conf"
+#define HE_SHARE   PROG_RAM "skypluto-heaac"
 #define HE_JFFS2   "/mnt/jffs2/skypluto-heaac"
 #define HE_RAM     "/tmp/skypluto-heaac"
 static int d3_he = 1;
@@ -2516,6 +2525,8 @@ static int d3h_save(void){
 static const char *he_addon(void){
     if (!d3_he)
         return NULL;
+    if (access(HE_SHARE, X_OK) == 0)
+        return HE_SHARE;
     if (access(HE_JFFS2, X_OK) == 0)
         return HE_JFFS2;
     if (access(HE_RAM, X_OK) != 0){

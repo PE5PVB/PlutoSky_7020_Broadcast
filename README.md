@@ -1,4 +1,4 @@
-# PlutoSky 7020 Broadcast v1.02 — an FM broadcast exciter on the PlutoSky (Zynq-7020 + AD9361)
+# PlutoSky 7020 Broadcast v1.10 — an FM, DAB+ and DRM broadcast exciter on the PlutoSky (Zynq-7020 + AD9361)
 
 SkyPluto WFM turns a **PlutoSky / "7020-SDR"** board (Xilinx Zynq XC7Z020 + Analog Devices AD9361) into a
 **wideband-FM broadcast exciter** that tunes anywhere in the AD9361's range, **70 MHz – 6 GHz** (the usual
@@ -7,6 +7,10 @@ PicoAudio Broadcast encoder, or any encoder that outputs the finished composite/
 over I2S) delivers the **complete multiplex signal at 192 kHz**. The Pluto does nothing but the last, most critical
 step: **FM-modulate it with exact deviation, keep the transmission inside the ITU-R SM.1268-5 spectral mask,
 and put it on the air** — with a small FPGA-only signal path (no ARM, no DMA, no jitter).
+
+Since v1.10 the same board is also a **DAB+ / DAB transmitter** (Band III, a multiplex of up to 8 services) and a **DRM+ / DRM30
+transmitter**, fed from the same I2S input (stereo audio at 48 kHz instead of the multiplex). See [Digital broadcast modes](#digital-broadcast-modes)
+and [CHANGELOG.md](CHANGELOG.md).
 
 ```
  ┌───────────────────┐  I2S (192 kHz, MPX)   ┌──────────────────────────────────────────────┐
@@ -84,9 +88,20 @@ and put it on the air** — with a small FPGA-only signal path (no ARM, no DMA, 
 - **Boot status** is sent to the encoder, which shows it on its splash screen.
 - **Measurement-path detection**: a warning when RX2 gets no signal from the coupler.
 - Measurement tools: tone meter, end-to-end impulse response, LO leakage, demodulated-MPX capture.
-- **DAB+ (branch `dab-integration`, see `dab/README.md`)**: multiplex of up to 8 services with DLS, MOT slideshow and a
-  **programme guide (EPG, DAB SPI basic profile)**: planned per service in the web interface (daily, weekdays, weekend, weekly
-  or one-off programmes), sent as today's and tomorrow's schedule in the PAD of the service encoded on the Pluto.
+
+### Digital broadcast modes
+
+Chosen with `M FM | DAB | DRM | DRM30` (or in the web interface, Control). The encoding runs on the Pluto's ARM; the programs come with the
+release in the boot ramdisk.
+
+- **DAB+ and DAB** (Band III, 174–240 MHz; `dab/README.md`): own AAC encoder (DAB+) or MPEG-1 Layer II (classic DAB) for the service encoded
+  on the Pluto, the OFDM in the FPGA. A **multiplex of up to 8 services**: besides the one from the I2S input, DAB+ streams from
+  ODR-AudioEnc over ZeroMQ, or the whole ensemble from an external multiplexer over **EDI**. Per service: label and short label, programme type,
+  **DLS text, MOT slideshow** and a **programme guide (EPG, DAB SPI basic profile)** planned in the web interface; date and time are sent.
+  A changed layout goes on the air through an announced reconfiguration, without a restart.
+- **DRM+** (robustness mode E, 100 kHz; `drm/README.md`): 4/16-QAM, mono or stereo AAC, text messages; carrier anywhere in 70 MHz – 6 GHz.
+- **DRM30** (robustness modes A–D, 4.5–20 kHz; `drm/DRM30.md`): with **HE-AAC** (an own SBR encoder, `heaac/README.md`) or AAC-LC.
+- DRM is new and so far only checked with our own receiver tools and a DRM-capable decoder, not yet with a hardware DRM receiver.
 
 ---
 
@@ -203,7 +218,7 @@ for the encoder's splash screen. The encoder stays silent until `#B 100`. `?B` r
 
 | Query | Answer |
 |-------|--------|
-| `?V` | `magic=57464D32 fw=PlutoSky_7020_Broadcast-1.02 proto=2 ver=1.02 bit=B1D0001D` (software version and bitstream id) |
+| `?V` | `magic=57464D32 fw=PlutoSky_7020_Broadcast-1.10 proto=2 ver=1.10 bit=B1D00027` (software version and bitstream id) |
 | `?S` | `en=1 f=107999998 p=-29.00 att=34.00 tx=on up=312 kdev=100` — state, frequency, level, attenuation, uptime |
 | `?P` | `set=-29.00 out=-29.00 att=34.00 trim=0.00 alc=hold` — set point and the automatic level control |
 | `?T` | `temp=39.5` — board temperature (°C) |
