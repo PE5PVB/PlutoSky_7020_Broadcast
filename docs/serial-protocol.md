@@ -16,8 +16,8 @@ runs automatically on the Pluto.
 | Property | Value |
 |---|---|
 | Wires | **1**, half-duplex |
-| Pluto pin | U9 = JP5-9 (bank 13, 3.3 V) — encoder GP26 |
-| Level | 3.3 V, idle-high with an **external 4k7 pull-up to 3V3** |
+| Pluto pin | U9 = JP5-9 (bank 13, 3.3 V) — encoder GP7 (J4 pin 2 on the final PicoAudio PCB; GP26 on earlier boards) |
+| Level | 3.3 V, idle-high with an **external 4k7 pull-up to 3V3** (not on the Pluto board: U9 only has the FPGA's weak internal pull-up, so the 4k7 belongs on the encoder side) |
 | Baud rate | 115200, 8N1 |
 | Arbitration | the encoder is master: it sends one line and waits at most 300 ms for the reply |
 

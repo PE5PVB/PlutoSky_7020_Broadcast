@@ -3239,7 +3239,13 @@ static void handle(char *line){
     }
     // queries and F repeat every poll cycle: do not log (ramdisk log)
     if (line[0] != '?' && line[0] != 'F' && strncmp(line, "SLW ", 4) && strncmp(line, "SLR ", 4)){
-        fprintf(stderr, "rx: %s%s\n", line, summed ? " [*]" : "");
+        // with the UTC time, so that a run can be read off exactly afterwards
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        struct tm tmu;
+        gmtime_r(&tv.tv_sec, &tmu);
+        fprintf(stderr, "rx %02d:%02d:%02d.%03ld: %s%s\n", tmu.tm_hour, tmu.tm_min, tmu.tm_sec, (long)(tv.tv_usec / 1000), line,
+                summed ? " [*]" : "");
         fflush(stderr);
     }
 
