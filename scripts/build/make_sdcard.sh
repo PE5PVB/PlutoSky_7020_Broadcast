@@ -11,6 +11,8 @@
 #   uramdisk.image.gz  the devkit ramdisk with the control software of this repository (build_daemon.sh + make_ramdisk.py)
 #   uImage             as built by the devkit
 #   MD5SUMS.txt
+#   qspi/              boot.img + skypluto.itb + MD5SUMS: written into the QSPI flash by the ramdisk at an SD boot, so the
+#                      Pluto can then boot from the flash (BOOT switch on QSPI) without the card (make_qspi.py)
 #
 #   DK    the fishball7020-fpga-devkit checkout (default: ~/fishball7020-fpga-devkit)
 #   OUT   the folder to write the set to (default: <repository>/out/release/sdcard); only the six files of the set are
@@ -69,4 +71,13 @@ python3 "$HERE/scripts/build/patch_dtb.py" "$FW/src/linux/scripts/dtc/dtc" "$DKO
 python3 "$HERE/scripts/build/patch_uenv.py" "$DKOUT/uEnv.txt" "$OUT/uEnv.txt"
 python3 "$HERE/scripts/build/make_ramdisk.py" "$DKOUT/uramdisk.image.gz" "$WORK/ctl" "$OUT/uramdisk.image.gz"
 (cd "$OUT" && md5sum BOOT.bin uImage devicetree.dtb uEnv.txt uramdisk.image.gz > MD5SUMS.txt && cat MD5SUMS.txt)
+
+# 4. the QSPI images (folder qspi): the ramdisk writes them into the flash when the Pluto boots from this card, after which it can
+#    boot from the flash without the card (make_qspi.py). FSBL + U-Boot without the bitstream (U-Boot loads it from the FIT).
+printf 'img : {\n  [bootloader] fsbl.elf\n  [checksum=md5] u-boot.elf\n}\n' > "$WORK/qspi.bif"
+(cd "$WORK" && "$BG" -image qspi.bif -arch zynq -o boot-qspi.bin -w >/dev/null)
+cp "$OUT/uImage" "$OUT/devicetree.dtb" "$OUT/uramdisk.image.gz" "$WORK/"
+rm -rf "$OUT/qspi"
+python3 "$HERE/scripts/build/make_qspi.py" "$WORK" "$OUT/qspi" "$FW/src/u-boot-xlnx/tools/mkimage" "$FW/src/linux/scripts/dtc"
+cat "$OUT/qspi/MD5SUMS"
 echo "SD-card set in $OUT"

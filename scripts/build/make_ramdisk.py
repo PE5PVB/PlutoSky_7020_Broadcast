@@ -50,9 +50,59 @@ install_skypluto() {
 	sync
 }
 
+# QSPI boot: when the Pluto started from an SD card that carries the QSPI images (folder qspi, made by make_sdcard.sh) and the
+# flash does not hold exactly those, they are written into the flash in the background: the FIT (bitstream, kernel, device tree,
+# ramdisk) into mtd3, then FSBL + U-Boot + its environment block into mtd0, each read back and compared. After that the Pluto
+# boots from the flash with the BOOT switch on QSPI (SW1 1, SW2 0) and the card can stay out. A failed or interrupted write
+# changes nothing about the SD boot; the next SD boot simply tries again. Log: /tmp/skypluto-qspi.log and /mnt/jffs2/qspi.log.
+install_qspi() {
+	SD=/tmp/skypluto-sd
+	L=/tmp/skypluto-qspi.log
+	grep -q "^mtd3:" /proc/mtd || return
+	mkdir -p $SD
+	mount -o ro /dev/mmcblk0p1 $SD 2> /dev/null || return
+	Q=$SD/qspi
+	if [ ! -f $Q/MD5SUMS ]; then umount $SD; return; fi
+	if ! (cd $Q && md5sum -c MD5SUMS > /dev/null 2>&1); then
+		echo "qspi: the images on the SD card are damaged, nothing written" > $L; cp $L $JD/qspi.log; umount $SD; return
+	fi
+	need=0
+	for p in "boot.img 0" "skypluto.itb 3"; do
+		set -- $p
+		s=`wc -c < $Q/$1`
+		[ "`md5sum < $Q/$1 | cut -d' ' -f1`" = "`head -c $s /dev/mtd$2 | md5sum | cut -d' ' -f1`" ] || need=1
+	done
+	if [ $need = 0 ]; then
+		echo "qspi: the flash already holds the images of this SD card" > $L; umount $SD; return
+	fi
+	(
+		echo "qspi: writing the flash (`date`)"
+		ok=1
+		for p in "skypluto.itb 3" "boot.img 0"; do
+			set -- $p
+			s=`wc -c < $Q/$1`
+			if command -v flashcp > /dev/null; then
+				flashcp $Q/$1 /dev/mtd$2 || ok=0
+			else
+				flash_erase /dev/mtd$2 0 0 > /dev/null && dd if=$Q/$1 of=/dev/mtd$2 bs=65536 2> /dev/null || ok=0
+			fi
+			if [ "`md5sum < $Q/$1 | cut -d' ' -f1`" = "`head -c $s /dev/mtd$2 | md5sum | cut -d' ' -f1`" ]; then
+				echo "qspi: mtd$2 <- $1 ($s bytes) written and verified"
+			else
+				echo "qspi: mtd$2 <- $1 FAILED"; ok=0; break
+			fi
+		done
+		[ $ok = 1 ] && echo "qspi: done - set the BOOT switch to QSPI (SW1 1, SW2 0) to start without the SD card" || echo "qspi: NOT complete, the Pluto keeps booting from the SD card"
+		umount $SD
+		cp $L $JD/qspi.log
+		sync
+	) > $L 2>&1 &
+}
+
 case "$1" in
   start)
 	install_skypluto
+	install_qspi
 	if test -f /mnt/jffs2/autorun.sh; then
 		source /mnt/jffs2/autorun.sh
 	fi
