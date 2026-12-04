@@ -318,10 +318,19 @@ A release is **one folder for the SD card** (`sdcard`) and, optionally, a folder
 | `BOOT.bin` | FSBL + **FPGA bitstream (the exciter)** + U-Boot |
 | `uImage`, `devicetree.dtb`, `uEnv.txt` | Linux kernel, device tree, U-Boot environment |
 | `uramdisk.image.gz` | root file system, **including the control software** (daemon with the web interface, mask tool, start-up scripts) |
+| `qspi/` | the same firmware for the board's QSPI flash, so the Pluto can boot without the card (see [step 4](#4-optional-boot-without-the-sd-card-qspi)) |
 
-**Copying these five files to the SD card is the complete installation.** At boot the root file system installs the bundled control software into the Pluto's
+**Copying these files to the SD card is the complete installation.** At boot the root file system installs the bundled control software into the Pluto's
 persistent flash (`/mnt/jffs2`) when it is missing or a different version, so a new release is installed by replacing the files on the SD card — nothing else is needed. The settings
 kept in `/mnt/jffs2` (`skypluto-*.conf`) are not touched.
+
+### Cold-start hangs: DDR memory at 400 MHz
+
+The FSBL of this firmware runs the DDR memory (MT41K256M16, 32 bit) at **400 MHz** instead of the 533 MHz of the original Pluto firmware. On a cold PlutoSky 7020 with the
+exciter (DAB build) in the FPGA, the DDR lost CPU writes at 533 MHz until the board had been on for about ten minutes: the Pluto hung at a random point during start-up
+(`Bad Data CRC` in U-Boot, a corrupt ramdisk, a kernel panic), while a reset on a warm board always worked. Measured at the `Pluto>` prompt: with the FPGA empty no errors,
+right after loading the bitstream lost writes (the old contents in 8-byte groups). At 400 MHz (CL 6, CWL 5) the board boots cold clean. The setting is in
+`hdl/projects/skypluto/system_bd.tcl` and ends up in the FSBL (`ps7_init`) via the hardware platform. The memory bandwidth is still far more than the firmware needs.
 
 ### Protection against SD-card read errors
 
@@ -349,8 +358,8 @@ power-on, so change it only with the power off:
 
 | Mode | SW1 | SW2 |
 |------|-----|-----|
-| **SD card (needed for this firmware)** | `0` (GND) | `0` (GND) |
-| QSPI flash (the board's own firmware) | `1` | `0` |
+| **SD card** (always needed for the first start and for an update) | `0` (GND) | `0` (GND) |
+| QSPI flash (the board's own firmware; this firmware after one SD start, see [step 4](#4-optional-boot-without-the-sd-card-qspi)) | `1` | `0` |
 | JTAG | `1` | `1` |
 
 In QSPI mode the board **ignores the SD card completely** and starts the firmware that is in its flash, which looks exactly like "the new files have no effect".
@@ -426,6 +435,24 @@ stays closed until the encoder tunes.
 
 **Going back:** put `BOOT.bin.good` back as `BOOT.bin`.
 
+### 4. Optional: boot without the SD card (QSPI)
+
+The folder `qspi` of the SD set holds the same firmware for the board's QSPI flash: `boot.img` (FSBL + U-Boot and a small U-Boot environment, for `mtd0`) and
+`skypluto.itb` (FPGA bitstream, kernel, device tree and root file system with the control software in one FIT image, for `mtd3`). At every start from the SD card the
+root file system compares the flash with these images and, when they differ, writes them in the background, reads each back and compares it. That takes about a
+minute after start-up; the transmitter works normally meanwhile. The result is in `/mnt/jffs2/qspi.log`:
+
+```bash
+ssh root@<pluto-ip> cat /mnt/jffs2/qspi.log     # "qspi: done - set the BOOT switch to QSPI ..."
+```
+
+Then: power off, set the `BOOT` switch to QSPI (`SW1 1`, `SW2 0`), and power on. The card can stay in or come out; in QSPI mode the board does not read it.
+The settings in `/mnt/jffs2` are shared by both ways of starting. A failed or interrupted write leaves the SD start as it was; the next start from the card tries again.
+
+**To update** a Pluto that starts from the flash: put the new release on the card, set the switch to SD (`0 0`), start once and wait for `qspi: done`, then set the switch
+back to QSPI. **Going back to the board's own firmware** in the flash is not automatic: it is overwritten. Keep the switch on SD to run from the card only, or
+restore the original firmware with the board vendor's tools.
+
 ---
 
 ## Building from source
@@ -475,7 +502,8 @@ cd $DK
 
 Check the end of the log: *"All user specified timing constraints are met."* (Vivado's timing report is also written to
 `firmware/src/hdl/projects/pluto/timing.rpt`.) `scripts/build/clean_rebuild.sh` is the clean variant (wipes the IP
-cache and the generated project first). For the other SD-card files (kernel, root file system, device tree) use the
+cache and the generated project first). Use it after a change to `system_bd.tcl` (such as the DDR clock): when `pluto.xpr` already
+exists, the devkit's `build_hdl.tcl` reuses the project and does not read `system_bd.tcl` again. For the other SD-card files (kernel, root file system, device tree) use the
 devkit's full build (see its README); they can usually be taken unchanged from the devkit.
 
 ### 5. Build the daemon and the mask tool (ARM)
@@ -515,6 +543,12 @@ This does steps 5 and 6 and adds the [protection against SD-card read errors](#p
 - It writes `uEnv.txt` with `bootdelay=-2`, the SD bus at 25 MHz and the checking, retrying `sdboot` (`scripts/build/patch_uenv.py`).
 - It limits the SD controller in `devicetree.dtb` to 25 MHz (`scripts/build/patch_dtb.py`).
 - It writes `MD5SUMS.txt`.
+- It makes the folder `qspi` for [booting without the card](#4-optional-boot-without-the-sd-card-qspi) (`scripts/build/make_qspi.py`): the same FSBL and U-Boot
+  (MD5 checksum on U-Boot) and a FIT image of the bitstream, kernel, device tree and the ramdisk of the set.
+
+The FSBL comes from the hardware platform, so the DDR clock of [400 MHz](#cold-start-hangs-ddr-memory-at-400-mhz) is only in it when the bitstream was built
+with this repository's `system_bd.tcl`. `make_sdcard.sh` stops when the devkit's FSBL (`ps7_init.c`) does not set the DDR clock control to the 400 MHz value
+`0x18400003` (533 MHz is `0x0C200003`).
 
 ---
 

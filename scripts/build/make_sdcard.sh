@@ -1,7 +1,7 @@
 #!/bin/bash
 # Assembles the SD-card set of a release from the devkit build (firmware/output) and this repository, with the protections
 # against SD-card read errors at a cold start:
-#   BOOT.bin           rebuilt from the devkit's own ingredients (FSBL, the bitstream of the platform the output was built
+#   BOOT.bin           FSBL with the DDR at 400 MHz (checked: at 533 MHz a cold board loses DDR writes), rebuilt from the devkit's own ingredients (FSBL, the bitstream of the platform the output was built
 #                      from, U-Boot) with an MD5 checksum on the bitstream and on U-Boot (boot_checksum.bif); before that the
 #                      same ingredients are packed without checksums and must give exactly the devkit's BOOT.bin, so the
 #                      release cannot pick up a different bitstream or U-Boot by accident
@@ -34,6 +34,10 @@ WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 XSA=$(sed -n 's/^source: *//p' "$DKOUT/xsa-provenance.txt")
 BITMD5=$(sed -n 's/^bitstream_md5: *//p' "$DKOUT/xsa-provenance.txt")
 [ -f "$XSA" ] || { echo "the platform the devkit output was built from is gone: $XSA"; exit 1; }
+# the FSBL must run the DDR at 400 MHz (DDR_CLK_CTRL 0x18400003; 533 MHz = 0x0C200003): at 533 MHz a cold board with this
+# design in the FPGA loses DDR writes. The value comes from the hardware platform (system_bd.tcl of this repository).
+grep -q '0x18400003U' "$FW/src/hdl/fsbl/build/app/src/ps7_init.c" || {
+  echo "the devkit FSBL does not set the DDR to 400 MHz: build the bitstream with this repository's system_bd.tcl"; exit 1; }
 cp "$FW/src/hdl/fsbl/build/app/Debug/fsbl.elf" "$WORK/fsbl.elf"
 python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("system_top.bit"))' "$XSA" > "$WORK/system_top.bit"
 cp "$FW/src/u-boot-xlnx/u-boot" "$WORK/u-boot.elf"

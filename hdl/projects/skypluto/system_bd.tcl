@@ -105,6 +105,14 @@ ad_ip_parameter sys_ps7 CONFIG.PCW_UIPARAM_DDR_DQS_TO_CLK_DELAY_1 0.050
 ad_ip_parameter sys_ps7 CONFIG.PCW_UIPARAM_DDR_BOARD_DELAY0 0.241
 ad_ip_parameter sys_ps7 CONFIG.PCW_UIPARAM_DDR_BOARD_DELAY1 0.240
 
+# DDR at 400 MHz instead of 533 MHz (CL 6 / CWL 5 instead of 7 / 6): on a cold board with this design in the FPGA the DDR
+# lost CPU writes at 533 MHz (the old contents in 8-byte groups: U-Boot crashes, corrupt kernel or ramdisk) until the board
+# had been on for ~10 minutes; at 400 MHz it boots cold clean. Only ps7_init (FSBL) changes. These must come after
+# PCW_UIPARAM_DDR_PARTNO: setting the part number resets the speed to the part's default (533 MHz).
+ad_ip_parameter sys_ps7 CONFIG.PCW_UIPARAM_DDR_FREQ_MHZ 400
+ad_ip_parameter sys_ps7 CONFIG.PCW_UIPARAM_DDR_CL 6
+ad_ip_parameter sys_ps7 CONFIG.PCW_UIPARAM_DDR_CWL 5
+
 ad_ip_instance xlconcat sys_concat_intc
 ad_ip_parameter sys_concat_intc CONFIG.NUM_PORTS 16
 
